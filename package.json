@@ -44,7 +44,7 @@
     "fast-xml-parser": "^5.12.1",
     "i18next": "^26.7.2",
     "i18next-browser-languagedetector": "^8.3.0",
-    "jotai": "^3.0.2",
+    "jotai": "^3.1.0",
     "mediabunny": "^1.66.5",
     "papaparse": "^5.7.1",
     "react": "^19.3.1",
