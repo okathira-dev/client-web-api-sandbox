@@ -53,7 +53,7 @@ const customToppingsAtom = atom<readonly Topping[]>([]);
 const eventsAtom = atom<readonly UsageEvent[]>([]);
 const idSeqAtom = atom(0);
 
-export const clampAvgMonthly = (value: number) =>
+const clampAvgMonthly = (value: number) =>
   Math.min(Math.max(value, AVG_MONTHLY_MIN_GB), AVG_MONTHLY_MAX_GB);
 
 const setAvgMonthlyAtom = atom(null, (_get, set, value: number) => {

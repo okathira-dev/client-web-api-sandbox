@@ -21,7 +21,16 @@ describe("追加トッピングの検証", () => {
     },
   );
 
-  test.each(["", "0", "0.001", "-1", "100001", "abc"])(
+  test.each(["１２．５", " 12.5 "])(
+    "全角の数字や前後の空白も受け付ける（%s）",
+    (capacityText) => {
+      expect(
+        validateCustomTopping(draft({ capacityText })).topping?.capacityGb,
+      ).toBe(12.5);
+    },
+  );
+
+  test.each(["", "0", "0.001", "0.051", "-1", "100001", "abc", "1e3"])(
     "容量 %s は受け付けない",
     (capacityText) => {
       const { topping, errors } = validateCustomTopping(
@@ -63,6 +72,9 @@ describe("追加トッピングの検証", () => {
     ["1", true],
     ["10000000", true],
     ["10000001", false],
+    ["100.4", false],
+    ["1,000", true],
+    ["１０００", true],
   ] as const)("金額 %s 円：%s", (priceText, ok) => {
     expect(validateCustomTopping(draft({ priceText })).topping !== null).toBe(
       ok,

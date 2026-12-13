@@ -1,19 +1,24 @@
 /**
- * 突発日だけ専用のバケットで逃がす併用案（自動判定）。
+ * イベントで普段より多く使う分（跳ね分）だけを、別に買うトッピングで賄う案（自動判定）。
  *
- * イベントで通常ペースを上回る分（跳ね分）を、重なる・隣り合うイベントごとに1つの期間にまとめる。
- * 期間ごとの選び方は次のどれかで、全期間の選び方の組み合わせを365日の実額で比べる。
- * - 吸収：追加のバケットを置かない。
- * - 使い放題：跳ねた日の始めに使い放題を置く（有効期間内の跳ねは1本でまかなう）。
- * - 専用トッピング：跳ね分だけを回したときに買う日の始めに、そのトッピングを置く。
+ * 跳ね分を、重なる・隣り合うイベントごとに1つの期間にまとめる。期間ごとの選び方は次のどれかで、
+ * 全期間の選び方の組み合わせを365日の実額で比べる。
+ * - 吸収：別に買わず、元の買い方のまま使う。
+ * - 使い放題：跳ね分が大きい日から k 日を選び、その日の始めに使い放題を置く（有効期間内の日は1本で賄う）。
+ * - 専用トッピング：跳ね分だけを回したときに買う日の始めに、そのトッピングを先頭から k 本置く。
  * どれも使用量は書き換えず、追加のバケットとして同じシミュレーションに入れて総額を比べる。
  *
- * 組み合わせは期間を時系列順にたどる分枝限定法で全部調べる。期間 g の選び方は g より前の購入に
+ * 組み合わせは期間を時系列順にたどる分枝限定法で調べる。期間 g の選び方は g より前の購入に
  * 影響しないので、途中までのシミュレーションの状態を引き継ぐ。購入の代金は増える一方なので、
  * 「途中までの代金＋残りにかかる代金の下限」がそれまでの最安を超えた枝はその先を調べない。
+ * 調べるのは上の候補の組み合わせで、それ以外の置き方（任意の日の組み合わせなど）は調べない。
  */
 
-import { CAPACITY_EPSILON_GB, COMBO_SEARCH_NODE_BUDGET } from "../consts/model";
+import {
+  CAPACITY_EPSILON_GB,
+  COMBO_DEDICATED_DENSE_COUNT,
+  COMBO_UNLIMITED_DENSE_DAYS,
+} from "../consts/model";
 import { type ComboBound, futureCostLowerBound } from "./comboBound";
 import type { BuiltDaily } from "./events";
 import {
@@ -85,24 +90,35 @@ export const spikeGroupsOf = (built: BuiltDaily): SpikeGroup[] => {
 /** 期間ごとの選び方。 */
 export type SpikeOption =
   | { kind: "absorb" }
-  | { kind: "unlimited"; topping: RollingTopping }
+  /** days の各日（集計期間の何日目か、昇順）に使い放題を置く。有効期間内の日は前の1本で賄う。 */
+  | {
+      kind: "unlimited";
+      topping: RollingTopping;
+      days: number[];
+      /** 跳ねた日すべてに置くか。 */
+      full: boolean;
+    }
   | {
       kind: "bucket";
       topping: RollingTopping;
       injections: ScheduledPurchase[];
+      /** 跳ね分を賄う本数すべてか。 */
+      full: boolean;
     };
 
 export type ComboPurchase = { day: number; count: number };
 
 type MethodRange = { from: number; to: number; excessGb: number };
 
-/** 期間に専用のバケットを置いた選び方。 */
+/** 期間に別のバケットを置いた選び方。 */
 export type DedicatedMethod = MethodRange & {
   kind: "unlimited" | "bucket";
   topping: RollingTopping;
   purchases: ComboPurchase[];
   count: number;
   cost: number;
+  /** 跳ねた日のうち一部だけに置いたか（残りは元の買い方で吸収）。 */
+  partial: boolean;
 };
 
 export type ComboMethod =
@@ -114,16 +130,20 @@ export type ComboMethod =
 
 export type SpikeCombo = {
   base: LiteralEvaluation;
-  /** 専用バケット込みの総額（プライム単独の年会費を含む）。 */
+  /** 別に買うバケット込みの総額（プライム単独の年会費を含む）。 */
   cost: number;
-  /** 専用に置いたバケットの代金。 */
+  /** 別に買ったバケットの代金。 */
   dedicatedCost: number;
   buys: number;
   boughtGb: number;
   wasteGb: number;
+  /** 集計の終わりに残り、翌年に持ち越す分の見積もり額。 */
+  carryOverValue: number;
   /** 順位の最後のタイブレーク。元の買い方の直後に並ぶ。 */
   order: number;
   methods: ComboMethod[];
+  /** 期間ごとに選んだ候補の番号（options の添字）。改善の出発点に使う。 */
+  choice: number[];
 };
 
 export const comboRankKey = (combo: SpikeCombo): RankKey => ({
@@ -168,7 +188,7 @@ const countsByDay = (
   return counts;
 };
 
-/** 跳ね分だけを回し、そのトッピングを買う日の始めに置く。 */
+/** 跳ね分だけを回し、そのトッピングを買う日の始めに置く（全本数）。 */
 const dedicatedInjections = (
   group: SpikeGroup,
   topping: RollingTopping,
@@ -185,34 +205,119 @@ const dedicatedInjections = (
     );
 };
 
+/** 先頭から k 本だけ残す。 */
+const prefixInjections = (
+  injections: readonly ScheduledPurchase[],
+  k: number,
+): ScheduledPurchase[] => {
+  const kept: ScheduledPurchase[] = [];
+  let left = k;
+  for (const injection of injections) {
+    if (left <= 0) break;
+    const count = Math.min(injection.count ?? 1, left);
+    kept.push({ ...injection, count });
+    left -= count;
+  }
+  return kept;
+};
+
+const countOf = (injections: readonly ScheduledPurchase[]) =>
+  injections.reduce((sum, p) => sum + (p.count ?? 1), 0);
+
+const costOf = (injections: readonly ScheduledPurchase[]) =>
+  injections.reduce((sum, p) => sum + p.price * (p.count ?? 1), 0);
+
+/** 1〜n のうち候補にする数。dense までは1つずつ、その先は約 growth 倍ずつで、n は必ず含む。 */
+export const candidateCounts = (
+  n: number,
+  dense: number,
+  growth: number,
+): number[] => {
+  const counts: number[] = [];
+  for (let k = 1; k <= Math.min(n, dense); k++) counts.push(k);
+  let k = dense;
+  while (k < n) {
+    k = Math.max(k + 1, Math.ceil(k * growth));
+    counts.push(Math.min(k, n));
+  }
+  return counts;
+};
+
+/** 使い放題を置く日（前の期間の使い放題がないとして）。同じ置き方の候補を除くのに使う。 */
+const unlimitedPlacement = (days: readonly number[], validity: number) => {
+  const placed: number[] = [];
+  let until = Number.NEGATIVE_INFINITY;
+  for (const day of days) {
+    if (day < until) continue;
+    placed.push(day);
+    until = day + validity;
+  }
+  return placed.join(",");
+};
+
 /** 期間ごとの選び方の候補（吸収・各トッピング）。元の買い方によらないので1回だけ作る。 */
 export const spikeOptionsOf = (
   groups: readonly SpikeGroup[],
   ctx: PlanContext,
 ): SpikeOption[][] => {
   const rolling = ctx.toppings.filter(isRolling);
-  return groups.map((group) => [
-    { kind: "absorb" },
-    ...rolling.map(
-      (topping): SpikeOption =>
-        isUnlimited(topping)
-          ? { kind: "unlimited", topping }
-          : {
-              kind: "bucket",
-              topping,
-              injections: dedicatedInjections(group, topping),
-            },
-    ),
-  ]);
+  return groups.map((group) => {
+    // 跳ね分が大きい順（同じなら早い日から）。
+    const ranked = group.excess
+      .map((value, i) => ({ day: group.from + i, value }))
+      .filter(({ value }) => value > CAPACITY_EPSILON_GB)
+      .sort((a, b) => b.value - a.value || a.day - b.day);
+    const options: SpikeOption[] = [{ kind: "absorb" }];
+    for (const topping of rolling) {
+      if (isUnlimited(topping)) {
+        const seen = new Set<string>();
+        for (const k of candidateCounts(
+          ranked.length,
+          COMBO_UNLIMITED_DENSE_DAYS,
+          1.25,
+        )) {
+          const days = ranked
+            .slice(0, k)
+            .map(({ day }) => day)
+            .sort((a, b) => a - b);
+          const signature = unlimitedPlacement(days, topping.period.days);
+          if (seen.has(signature)) continue;
+          seen.add(signature);
+          options.push({
+            kind: "unlimited",
+            topping,
+            days,
+            full: k === ranked.length,
+          });
+        }
+        continue;
+      }
+      const all = dedicatedInjections(group, topping);
+      const total = countOf(all);
+      for (const k of candidateCounts(
+        total,
+        COMBO_DEDICATED_DENSE_COUNT,
+        1.5,
+      )) {
+        options.push({
+          kind: "bucket",
+          topping,
+          injections: prefixInjections(all, k),
+          full: k === total,
+        });
+      }
+    }
+    return options;
+  });
 };
 
 /** すべての元の買い方で共有する探索の状態。 */
 export type ComboSearch = {
-  /** これより高い（円単位）併用案は順位表に入らないので探さない。 */
+  /** これより高い（円単位）案は順位表に入らないので探さない。 */
   maxCost: number;
-  /** ここまでに見つけた最安の併用案。 */
+  /** ここまでに見つけた最安の案。 */
   incumbent: RankKey | null;
-  /** シミュレーションを進められる残りの回数。 */
+  /** シミュレーションを進められる残りの回数（呼び出し側が元の買い方ごとに割り当てる）。 */
   budget: number;
   /** 回数の上限に達して、調べきれなかった組み合わせがあるか。 */
   truncated: boolean;
@@ -225,7 +330,7 @@ export const createComboSearch = (
 ): ComboSearch => ({
   maxCost,
   incumbent: null,
-  budget: COMBO_SEARCH_NODE_BUDGET,
+  budget: 0,
   truncated: false,
   bound,
 });
@@ -236,14 +341,17 @@ type GroupPlan = { injections: ScheduledPurchase[]; covered: boolean };
  * 期間の選び方で置くバケット。使い放題は、前の期間に置いた使い放題の有効期間内の日には置かない。
  * covered は、その期間の跳ねた日がすべて前の期間の使い放題で覆われているか。
  */
+const isCoveredBy = (group: SpikeGroup, coveredUntil: number) =>
+  group.excess.every(
+    (value, i) => value <= CAPACITY_EPSILON_GB || group.from + i < coveredUntil,
+  );
+
 const planOf = (
   group: SpikeGroup,
   option: SpikeOption,
   coveredUntil: number,
 ): GroupPlan & { coveredUntil: number } => {
-  const covered = group.excess.every(
-    (value, i) => value <= CAPACITY_EPSILON_GB || group.from + i < coveredUntil,
-  );
+  const covered = isCoveredBy(group, coveredUntil);
   if (option.kind === "bucket") {
     return { injections: option.injections, covered, coveredUntil };
   }
@@ -253,24 +361,51 @@ const planOf = (
   const validity = option.topping.period.days;
   const injections: ScheduledPurchase[] = [];
   let until = coveredUntil;
-  group.excess.forEach((value, i) => {
-    const day = group.from + i;
-    if (value <= CAPACITY_EPSILON_GB || day < until) return;
+  for (const day of option.days) {
+    if (day < until) continue;
     injections.push(scheduledOf(option.topping, day, day + validity));
     until = Math.max(until, day + validity);
-  });
+  }
   return { injections, covered, coveredUntil: until };
 };
 
-const costOf = (injections: readonly ScheduledPurchase[]) =>
-  injections.reduce((sum, p) => sum + p.price * (p.count ?? 1), 0);
-
-const countOf = (injections: readonly ScheduledPurchase[]) =>
-  injections.reduce((sum, p) => sum + (p.count ?? 1), 0);
+export type ComboSearchMode =
+  /** 期間ごとに下限が最小の選び方だけをたどる（暫定の最安を早く作るため）。 */
+  | "dive"
+  /** 分枝限定法で候補の組み合わせを全部調べる。 */
+  | "full"
+  /** 期間ごとに決めた選び方（path）の1通りだけを調べる。 */
+  | { path: readonly number[] };
 
 /**
- * 元の買い方 base に専用バケットを足した併用案のうち、search.incumbent より上位のものを探す。
- * 見つけたら search.incumbent を更新して返す。通常の買い方で吸収するより円単位で安いものだけを採る。
+ * すべての期間で同じトッピングを「跳ねた日すべて／全本数」で置く選び方。トッピングごとに1通り。
+ * 暫定の最安を作るのに使う。
+ */
+export const uniformPathsOf = (
+  options: readonly SpikeOption[][],
+): number[][] => {
+  const ids = new Set<string>();
+  for (const list of options) {
+    for (const option of list) {
+      if (option.kind !== "absorb" && option.full) ids.add(option.topping.id);
+    }
+  }
+  return [...ids].map((id) =>
+    options.map((list) =>
+      Math.max(
+        0,
+        list.findIndex(
+          (option) =>
+            option.kind !== "absorb" && option.full && option.topping.id === id,
+        ),
+      ),
+    ),
+  );
+};
+
+/**
+ * 元の買い方 base に別のバケットを足した案のうち、search.incumbent より上位のものを探す。
+ * 見つけたら search.incumbent を更新して返す。元の買い方で吸収するより円単位で安いものだけを採る。
  */
 export const spikeComboFor = (
   base: LiteralEvaluation,
@@ -278,6 +413,7 @@ export const spikeComboFor = (
   groups: readonly SpikeGroup[],
   options: readonly SpikeOption[][],
   search: ComboSearch,
+  mode: ComboSearchMode = "full",
 ): SpikeCombo | null => {
   const first = groups[0];
   if (!first) return null;
@@ -323,20 +459,36 @@ export const spikeComboFor = (
     const group = groups[g] as SpikeGroup;
     const list = options[g] ?? [];
     const end = ends[g] as number;
-    // 期間 g の選び方ごとに次の期間の始めまで進め、代金の少ない順に調べる（安い併用案を早く見つけるため）。
+    const isLast = g + 1 >= groups.length;
+    // シミュレーションしなくても分かる下限：ここまでの代金＋置くバケットの代金＋残りの予定購入。
+    const fixedAfter = (remainingFixed[g] ?? 0) + base.primeCost;
+    // 期間 g の選び方ごとに次の期間の始めまで進め、下限の小さい順に調べる（安い案を早く見つけるため）。
     const children: {
       c: number;
       plan: ReturnType<typeof planOf>;
       next: SimState;
       lowerBound: number;
     }[] = [];
-    for (let c = 0; c < list.length; c++) {
+    // 前の期間の使い放題で覆われた期間には、別に買わない。買って安くなっても、それはイベントのためではなく
+    // 普段の購入の時期がずれた効果なので、「イベント分」として示すと誤解を招く。
+    const candidates = isCoveredBy(group, coveredUntil)
+      ? [0]
+      : typeof mode === "object"
+        ? [mode.path[g] ?? 0]
+        : Array.from(list.keys());
+    for (const c of candidates) {
+      const plan = planOf(group, list[c] as SpikeOption, coveredUntil);
+      if (
+        Math.round(state.result.cost + costOf(plan.injections) + fixedAfter) >
+        limit()
+      ) {
+        continue;
+      }
       if (search.budget <= 0) {
-        search.truncated = true;
+        if (mode === "full") search.truncated = true;
         break;
       }
       search.budget -= 1;
-      const plan = planOf(group, list[c] as SpikeOption, coveredUntil);
       const next = cloneSimState(state);
       advanceSim(
         next,
@@ -350,8 +502,7 @@ export const spikeComboFor = (
       // ここまでの代金＋残りの予定購入＋残りの期間に最低限かかる代金。この先の選び方でもこれより安くはならない。
       const lowerBound =
         next.result.cost +
-        (remainingFixed[g] ?? 0) +
-        base.primeCost +
+        fixedAfter +
         futureCostLowerBound(search.bound, next, futureScheduled[g] ?? [], end);
       if (Math.round(lowerBound) > limit()) continue;
       children.push({ c, plan, next, lowerBound });
@@ -364,12 +515,14 @@ export const spikeComboFor = (
         ...plans,
         { injections: plan.injections, covered: plan.covered },
       ];
-      if (g + 1 < groups.length) {
+      if (!isLast) {
         visit(g + 1, next, plan.coveredUntil, nextChoice, nextPlans);
+        // 貪欲にたどるときは、下限が最小の選び方だけを調べる。
+        if (mode === "dive") return;
         continue;
       }
       const sim = finishSim(next, profile);
-      // 賄えない組み合わせ、すべて吸収（元の買い方そのもの）、専用バケットだけで1年を賄う
+      // 賄えない組み合わせ、すべて吸収（元の買い方そのもの）、別のバケットだけで1年を賄う
       // 組み合わせ（別の買い方と同じ）は除く。
       if (sim.shortageGb > CAPACITY_EPSILON_GB) continue;
       if (!nextChoice.some((x) => x !== 0)) continue;
@@ -413,6 +566,11 @@ export const spikeComboFor = (
         ? { kind: "covered", ...range }
         : { kind: "absorb", ...range };
     }
+    const partial =
+      option.kind === "unlimited"
+        ? option.days.length < group.daysWithExcess
+        : countOf(option.injections) <
+          countOf(dedicatedInjections(group, option.topping));
     return {
       kind: option.kind,
       ...range,
@@ -423,6 +581,7 @@ export const spikeComboFor = (
       })),
       count: countOf(plan.injections),
       cost: costOf(plan.injections),
+      partial,
     };
   });
 
@@ -433,7 +592,49 @@ export const spikeComboFor = (
     buys: best.sim.buys,
     boughtGb: best.sim.boughtGb,
     wasteGb: best.sim.wasteGb,
+    carryOverValue: best.sim.carryOverValue,
     order,
     methods,
+    choice: best.choice,
   };
+};
+
+/**
+ * 見つけた案から、1期間ずつ選び方を入れ替えて安くなる限り改善する（局所探索）。
+ * 分枝限定法の前に暫定の最安を下げ、枝刈りを効きやすくするために使う。
+ */
+export const improveCombo = (
+  combo: SpikeCombo,
+  profile: UsageProfile,
+  groups: readonly SpikeGroup[],
+  options: readonly SpikeOption[][],
+  search: ComboSearch,
+  passes: number,
+): SpikeCombo => {
+  let current = combo;
+  for (let pass = 0; pass < passes; pass++) {
+    let improved = false;
+    for (let g = 0; g < groups.length; g++) {
+      const list = options[g] ?? [];
+      for (let c = 0; c < list.length; c++) {
+        if (c === current.choice[g]) continue;
+        const path = current.choice.map((x, i) => (i === g ? c : x));
+        search.budget = groups.length;
+        const next = spikeComboFor(
+          current.base,
+          profile,
+          groups,
+          options,
+          search,
+          { path },
+        );
+        if (next) {
+          current = next;
+          improved = true;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+  return current;
 };

@@ -1,19 +1,26 @@
 /**
  * イベントを反映した集計期間（365日）での比較。
- * 全戦略を残量ゼロから回し直し、突発専用プランの併用案も同じ順位表に入れる。
+ * 全戦略を残量ゼロから回し直し、イベント分を別に買う案も同じ順位表に入れる。
  */
 
-import { EVENT_RANKING_LIMIT } from "../consts/model";
+import {
+  COMBO_DIVE_NODE_BUDGET,
+  COMBO_IMPROVE_PASSES,
+  COMBO_SEARCH_NODE_BUDGET,
+  EVENT_RANKING_LIMIT,
+} from "../consts/model";
 import { createComboBound } from "./comboBound";
 import { type BuiltDaily, buildEventDaily, type UsageEvent } from "./events";
 import { evenProfile, profileOfDaily, type UsageProfile } from "./simulate";
 import {
   comboRankKey,
   createComboSearch,
+  improveCombo,
   type SpikeCombo,
   spikeComboFor,
   spikeGroupsOf,
   spikeOptionsOf,
+  uniformPathsOf,
 } from "./spikeCombo";
 import {
   bestLiteralOfGroup,
@@ -54,13 +61,38 @@ export type EventAnalysis = {
   rows: EventRow[];
   best: EventRow | null;
   combo: SpikeCombo | null;
-  /** 通常時（定常値）の最適を、そのままイベント込みの期間で回した実額。 */
+  /** 長く使ったときの最適（定常値）を、そのままイベント込みの期間で回した実額。 */
   normalWinner: LiteralEvaluation | null;
-  /** 通常時の最適を、イベントなしの期間で回した実額。 */
+  /** 長く使ったときの最適を、イベントなしの期間で回した実額。 */
   normalWinnerBaseline: LiteralEvaluation | null;
-  /** 併用案の組み合わせを調べきれなかったか（期間が非常に多いとき）。 */
+  /** イベントがないときの、この期間（365日）の最安。 */
+  plainBest: LiteralEvaluation | null;
+  /** plainBest と同じ買い方を、イベント込みで回した実額。 */
+  plainBestWithEvents: LiteralEvaluation | null;
+  /** 別に買う案の組み合わせを調べきれなかったか（期間が非常に多いとき）。 */
   comboSearchTruncated: boolean;
+  /** 全探索で使った回数（計測用）。 */
+  nodesUsed: number;
 };
+
+const betterCombo = (
+  current: SpikeCombo | null,
+  next: SpikeCombo | null,
+): SpikeCombo | null =>
+  next &&
+  (!current || compareRankKeys(comboRankKey(next), comboRankKey(current)) < 0)
+    ? next
+    : current;
+
+/** 別に買う案が、既にある買い方と同じ中身（金額・購入回数・購入量が同じ）か。 */
+const sameAsStrategy = (combo: SpikeCombo, rows: readonly EventRow[]) =>
+  rows.some(
+    (row) =>
+      row.kind === "strategy" &&
+      Math.round(row.evaluation.annualCost) === Math.round(combo.cost) &&
+      Math.abs(row.evaluation.buysPerYear - combo.buys) < 1e-6 &&
+      Math.abs(row.evaluation.boughtGbPerYear - combo.boughtGb) < 1e-6,
+  );
 
 /**
  * 併用案の元にする買い方。365日の実額で比べた全系統（補充はイベント込みで最安のもの）に、
@@ -69,7 +101,7 @@ export type EventAnalysis = {
  */
 const comboBasesOf = (
   ranked: readonly LiteralEvaluation[],
-  normalWinner: LiteralEvaluation | null,
+  extra: readonly (LiteralEvaluation | null)[],
   profile: UsageProfile,
   normalProfile: UsageProfile,
   ctx: PlanContext,
@@ -77,7 +109,9 @@ const comboBasesOf = (
 ): LiteralEvaluation[] => {
   const bases = new Map<string, LiteralEvaluation>();
   for (const evaluation of ranked) bases.set(evaluation.key, evaluation);
-  if (normalWinner) bases.set(normalWinner.key, normalWinner);
+  for (const evaluation of extra) {
+    if (evaluation) bases.set(evaluation.key, evaluation);
+  }
   for (const group of groups) {
     if (group.kind === "repeat") continue;
     const normalBest = bestLiteralOfGroup(group, normalProfile, ctx);
@@ -98,6 +132,8 @@ export const analyzeEvents = (
   ctx: PlanContext,
   steadyWinner: Evaluation | null,
   groups: readonly StrategyGroup[] = buildStrategyGroups(ctx),
+  /** 探索の回数の上限（テスト・計測用。省略時は COMBO_SEARCH_NODE_BUDGET）。 */
+  nodeBudget: number = COMBO_SEARCH_NODE_BUDGET,
 ): EventAnalysis => {
   const built = buildEventDaily(avgMonthly, events, ctx.horizonStart);
   const profile = profileOfDaily(built.daily);
@@ -109,48 +145,94 @@ export const analyzeEvents = (
   const normalWinnerBaseline = steadyWinner
     ? literalOfEvaluation(steadyWinner, normalProfile, ctx, groups)
     : null;
+  const plainBest = evaluateLiteral(normalProfile, ctx, groups)[0] ?? null;
+  const plainBestWithEvents = plainBest
+    ? literalOfEvaluation(plainBest, profile, ctx, groups)
+    : null;
 
   let combo: SpikeCombo | null = null;
   let comboSearchTruncated = false;
+  let nodesUsed = 0;
   const spikeGroups = spikeGroupsOf(built);
   if (spikeGroups.length > 0) {
     const options = spikeOptionsOf(spikeGroups, ctx);
     const bases = comboBasesOf(
       ranked,
-      normalWinner,
+      [normalWinner, plainBestWithEvents],
       profile,
       normalProfile,
       ctx,
       groups,
     );
-    // 順位表（上位 EVENT_RANKING_LIMIT 件）に入らない併用案は探さない。
+    // 順位表（上位 EVENT_RANKING_LIMIT 件）に入らない案は探さない。
     const search = createComboSearch(
       ranked[EVENT_RANKING_LIMIT - 1]?.annualCost ?? Number.POSITIVE_INFINITY,
       createComboBound(profile, spikeGroups, ctx.toppings.filter(isRolling)),
     );
+    // まず元の買い方ごとに、全期間で同じトッピングを置く案と、貪欲に1通りたどる案で暫定の最安を作り、
+    // 枝刈りを効きやすくする。
+    const uniformPaths = uniformPathsOf(options);
     for (const base of bases) {
-      const candidate = spikeComboFor(
-        base,
+      for (const path of uniformPaths) {
+        search.budget = spikeGroups.length;
+        combo = betterCombo(
+          combo,
+          spikeComboFor(base, profile, spikeGroups, options, search, { path }),
+        );
+      }
+      search.budget = COMBO_DIVE_NODE_BUDGET;
+      combo = betterCombo(
+        combo,
+        spikeComboFor(base, profile, spikeGroups, options, search, "dive"),
+      );
+    }
+    // 暫定の最安を、1期間ずつ選び方を入れ替えて改善する。
+    if (combo) {
+      combo = improveCombo(
+        combo,
         profile,
         spikeGroups,
         options,
         search,
+        COMBO_IMPROVE_PASSES,
       );
-      if (
-        candidate &&
-        (!combo ||
-          compareRankKeys(comboRankKey(candidate), comboRankKey(combo)) < 0)
-      ) {
-        combo = candidate;
-      }
     }
+    // 次に元の買い方ごとに回数の上限を分けて全部調べる。使い残しは後の買い方に回し、
+    // 上限で打ち切られた買い方は、残った回数でもう一度調べ直す（暫定の最安が下がっているので速く終わる）。
+    let pool = nodeBudget;
+    let pending = bases;
+    for (let round = 0; round < 2 && pending.length > 0; round++) {
+      const truncated: LiteralEvaluation[] = [];
+      for (let i = 0; i < pending.length; i++) {
+        const share = Math.floor(pool / (pending.length - i));
+        search.budget = share;
+        search.truncated = false;
+        combo = betterCombo(
+          combo,
+          spikeComboFor(
+            pending[i] as LiteralEvaluation,
+            profile,
+            spikeGroups,
+            options,
+            search,
+          ),
+        );
+        pool -= share - search.budget;
+        if (search.truncated) truncated.push(pending[i] as LiteralEvaluation);
+      }
+      pending = truncated;
+    }
+    search.truncated = pending.length > 0;
+    nodesUsed = nodeBudget - pool;
     comboSearchTruncated = search.truncated;
   }
 
   const rows: EventRow[] = ranked
     .slice(0, EVENT_RANKING_LIMIT)
     .map((evaluation) => ({ kind: "strategy", evaluation, normalCost: null }));
-  if (combo) rows.push({ kind: "combo", combo });
+  // 既にある買い方と同じ中身になる案（例：繰り返し＋1年分を別に1本＝年1回＋買い足し）は出さない。
+  if (combo && !sameAsStrategy(combo, rows))
+    rows.push({ kind: "combo", combo });
   rows.sort(compareRows);
   const visible = rows.slice(0, EVENT_RANKING_LIMIT);
   if (!visible.some((row) => row.kind === "combo")) combo = null;
@@ -172,6 +254,9 @@ export const analyzeEvents = (
     combo,
     normalWinner,
     normalWinnerBaseline,
+    plainBest,
+    plainBestWithEvents,
     comboSearchTruncated,
+    nodesUsed,
   };
 };

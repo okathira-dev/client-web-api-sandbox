@@ -80,16 +80,17 @@ export const headroomOf = (
   second: Evaluation | null,
 ): Headroom | null => {
   if (!second) return null;
-  const diff = second.annualCost - winner.annualCost;
+  // 順位は円単位で比べるので、差も円に丸めた金額同士でとる（最適が上なので 0 以上）。
+  const diff = Math.max(
+    0,
+    Math.round(second.annualCost) - Math.round(winner.annualCost),
+  );
   if (winner.unitPrice === null || winner.unitPrice <= 0) {
     return { kind: "amount", diff };
   }
-  return {
-    kind: "count",
-    diff,
-    count: Math.floor((Math.round(diff) + 1e-9) / winner.unitPrice),
-    unitPrice: winner.unitPrice,
-  };
+  // 追加で n 回買っても次点より厳密に安い最大の n（同額なら購入回数の少ない次点が上になる）。
+  const count = diff > 0 ? Math.ceil(diff / winner.unitPrice) - 1 : 0;
+  return { kind: "count", diff, count, unitPrice: winner.unitPrice };
 };
 
 export type CapacitySlack =

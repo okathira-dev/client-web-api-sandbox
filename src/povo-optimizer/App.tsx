@@ -24,16 +24,16 @@ export const App = () => (
   >
     <SocialIcons githubURL={GITHUB_URL} />
     <Intro />
-    <Stack spacing={3.5} sx={{ mt: 3.5 }}>
+    <Stack component="main" spacing={3.5} sx={{ mt: 3.5 }}>
       <UsageInput />
-      <EventAdjust />
       <Conclusion />
+      <EventAdjust />
       <StrategyRanking />
       <SwitchPoints />
       <Section
         no="06"
-        title="月平均を動かしたときのコスト"
-        sub="グラフと最適のレンジ表（年コスト）"
+        title="月平均を変えたときの年平均"
+        sub="グラフと、月平均ごとのいちばん安い買い方の表"
       >
         <CostChart />
         <RangeTable />

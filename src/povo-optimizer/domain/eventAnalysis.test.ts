@@ -13,12 +13,7 @@ import {
   scheduledOf,
   simulate,
 } from "./simulate";
-import {
-  type SpikeGroup,
-  type SpikeOption,
-  spikeGroupsOf,
-  spikeOptionsOf,
-} from "./spikeCombo";
+import { type SpikeOption, spikeGroupsOf, spikeOptionsOf } from "./spikeCombo";
 import {
   bestLiteralOfGroup,
   buildStrategyGroups,
@@ -78,13 +73,12 @@ describe("通常時の最適", () => {
       ctx,
       winner ?? null,
     );
-    const best = analysis.best;
-    expect(best?.kind).toBe("strategy");
-    if (best?.kind === "strategy") {
-      expect(best.evaluation.key).toBe("bundle:60g365p+3g30");
-      expect(analysis.normalWinner?.key).toBe(best.evaluation.key);
-      expect(yen(analysis.normalWinner?.annualCost ?? 0)).toBe(18680);
-    }
+    const topStrategy = analysis.rows.find((row) => row.kind === "strategy");
+    expect(
+      topStrategy?.kind === "strategy" ? topStrategy.evaluation.key : null,
+    ).toBe("bundle:60g365p+3g30");
+    expect(analysis.normalWinner?.key).toBe("bundle:60g365p+3g30");
+    expect(yen(analysis.normalWinner?.annualCost ?? 0)).toBe(18680);
     expect(analysis.normalWinnerBaseline?.key).toBe("bundle:60g365p");
   });
 
@@ -163,6 +157,43 @@ describe("突発専用プランの併用案", () => {
       "unlimited",
     ]);
     expect(analysis.comboSearchTruncated).toBe(false);
+  });
+
+  test("使い放題は、普段より多く使う日の一部だけに置く案も比べる", () => {
+    // 月4GB・初日から2日間で+16GB。以前は2日とも使い放題（13,860円）を最安としていたが、
+    // 1日目だけ使い放題にして2日目は60GBで賄う方が安い（13,200円＋330円）。
+    const analysis = analyze(4, [extra("2026-12-01", 2, 16)], contextOf());
+    expect(analysis.best?.kind).toBe("combo");
+    expect(yen(analysis.combo?.cost ?? 0)).toBe(13530);
+    const method = analysis.combo?.methods[0];
+    expect(method?.kind).toBe("unlimited");
+    if (method?.kind === "unlimited") {
+      expect(method.count).toBe(1);
+      expect(method.partial).toBe(true);
+    }
+  });
+
+  test("既にある買い方と同じ中身になる案は、別の行として出さない", () => {
+    for (const [avg, events, primeRequired] of [
+      [2.78, [extra("2026-12-01", 30, 30)], true],
+      [4, [extra("2026-12-01", 2, 16)], false],
+      [0.5, [extra("2027-02-01", 1, 3)], false],
+    ] as const) {
+      const analysis = analyze(avg, events, contextOf({ primeRequired }));
+      const combos = analysis.rows.filter((row) => row.kind === "combo");
+      for (const row of combos) {
+        if (row.kind !== "combo") continue;
+        const duplicate = analysis.rows.some(
+          (other) =>
+            other.kind === "strategy" &&
+            yen(other.evaluation.annualCost) === yen(row.combo.cost) &&
+            other.evaluation.buysPerYear === row.combo.buys &&
+            Math.abs(other.evaluation.boughtGbPerYear - row.combo.boughtGb) <
+              1e-6,
+        );
+        expect(duplicate).toBe(false);
+      }
+    }
   });
 
   test("同額・同じ購入回数なら購入量が多い方を上位にする", () => {
@@ -294,6 +325,13 @@ const bruteForceCombo = (
     ? literalOfEvaluation(steady, profile, ctx, groups)
     : null;
   if (normalWinner) bases.set(normalWinner.key, normalWinner);
+  const plainBest = evaluateLiteral(normal, ctx, groups)[0];
+  const plainBestWithEvents = plainBest
+    ? literalOfEvaluation(plainBest, profile, ctx, groups)
+    : null;
+  if (plainBestWithEvents) {
+    bases.set(plainBestWithEvents.key, plainBestWithEvents);
+  }
   for (const group of groups) {
     if (group.kind === "repeat") continue;
     const normalBest = bestLiteralOfGroup(group, normal, ctx);
@@ -303,21 +341,29 @@ const bruteForceCombo = (
   }
   const spikeGroups = spikeGroupsOf(built);
   const options = spikeOptionsOf(spikeGroups, ctx);
-  const injectionsOf = (choice: readonly number[]) => {
+  /** 選び方の組み合わせで置くバケット。覆われた期間に買う組み合わせは null（調べない）。 */
+  const injectionsOf = (
+    choice: readonly number[],
+  ): ScheduledPurchase[] | null => {
     let coveredUntil = Number.NEGATIVE_INFINITY;
     const injections: ScheduledPurchase[] = [];
-    spikeGroups.forEach((group: SpikeGroup, g) => {
+    for (const [g, group] of spikeGroups.entries()) {
+      // 前の期間の使い放題で覆われた期間には、別に買わない。
+      const covered = group.excess.every(
+        (value, i) =>
+          value <= CAPACITY_EPSILON_GB || group.from + i < coveredUntil,
+      );
+      if (covered && choice[g] !== 0) return null;
       const option = options[g]?.[choice[g] as number] as SpikeOption;
       if (option.kind === "bucket") injections.push(...option.injections);
-      if (option.kind !== "unlimited") return;
+      if (option.kind !== "unlimited") continue;
       const validity = option.topping.period.days;
-      group.excess.forEach((value, i) => {
-        const day = group.from + i;
-        if (value <= CAPACITY_EPSILON_GB || day < coveredUntil) return;
+      for (const day of option.days) {
+        if (day < coveredUntil) continue;
         injections.push(scheduledOf(option.topping, day, day + validity));
         coveredUntil = Math.max(coveredUntil, day + validity);
-      });
-    });
+      }
+    }
     return injections;
   };
   let best: RankKey | null = null;
@@ -325,8 +371,10 @@ const bruteForceCombo = (
     for (let c0 = 0; c0 < (options[0]?.length ?? 1); c0++) {
       for (let c1 = 0; c1 < (options[1]?.length ?? 1); c1++) {
         if (c0 === 0 && c1 === 0) continue;
+        const injections = injectionsOf([c0, c1]);
+        if (!injections) continue;
         const sim = simulate(profile, {
-          scheduled: [...base.policy.scheduled, ...injectionsOf([c0, c1])],
+          scheduled: [...base.policy.scheduled, ...injections],
           fill: base.policy.fill,
         });
         const cost = sim.cost + base.primeCost;
@@ -347,12 +395,25 @@ const bruteForceCombo = (
       }
     }
   }
-  // 順位表（上位 EVENT_RANKING_LIMIT 件）に入らない併用案は出さない。
-  const threshold = ranked[EVENT_RANKING_LIMIT - 1];
+  // 順位表（上位 EVENT_RANKING_LIMIT 件）に入らない併用案と、既にある買い方と同じ中身の案は出さない。
+  const shown = ranked.slice(0, EVENT_RANKING_LIMIT);
+  const threshold = shown[shown.length - 1];
   if (
     best &&
     threshold &&
     Math.round(best.cost) > Math.round(threshold.annualCost)
+  ) {
+    return null;
+  }
+  const found = best;
+  if (
+    found &&
+    shown.some(
+      (e) =>
+        Math.round(e.annualCost) === Math.round(found.cost) &&
+        Math.abs(e.buysPerYear - found.buys) < 1e-6 &&
+        Math.abs(e.boughtGbPerYear - found.boughtGb) < 1e-6,
+    )
   ) {
     return null;
   }

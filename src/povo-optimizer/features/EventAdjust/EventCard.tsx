@@ -36,6 +36,8 @@ type EventCardProps = {
 const formatTotal = (v: number) => roundForInput(v, 2);
 const formatDaily = (v: number) => roundForInput(v, 3);
 const formatDays = (v: number) => String(v);
+const formatLimit = (v: number) =>
+  (Math.floor(v * 100) / 100).toLocaleString("ja-JP");
 
 export const EventCard = ({
   event,
@@ -50,6 +52,8 @@ export const EventCard = ({
   const coverage = coverageOf(event, horizonStart);
   const outside = event.days - coverage.coveredDays;
   const end = addDaysIso(event.start, Math.max(event.days, 1) - 1);
+  const maxPerDay = EVENT_MAX_TOTAL_GB / event.days;
+  const maxPerMonth = maxPerDay * DAYS_PER_MONTH;
   const ratio = (value: number) =>
     formatF1(value / Math.max(normalDailyGb, 1e-9));
 
@@ -76,9 +80,9 @@ export const EventCard = ({
           color={outside > 0 ? "warning" : "primary"}
           label={
             coverage.coveredDays === 0
-              ? "集計期間外"
+              ? "計算する1年の外"
               : outside > 0
-                ? "一部が期間外"
+                ? "一部が1年の外"
                 : "イベント"
           }
         />
@@ -102,7 +106,11 @@ export const EventCard = ({
       <Box
         sx={{
           display: "grid",
-          gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(3, 1fr)" },
+          gridTemplateColumns: {
+            xs: "1fr",
+            sm: "1fr 1fr",
+            md: "repeat(3, 1fr)",
+          },
           gap: 1.5,
           mt: 1.5,
         }}
@@ -123,17 +131,13 @@ export const EventCard = ({
           value={event.days}
           format={formatDays}
           unit="日間"
-          step={1}
+          integer
           min={EVENT_MIN_DAYS}
           max={EVENT_MAX_DAYS}
-          onCommit={(value) => {
-            const days = Math.min(
-              Math.max(Math.round(value), EVENT_MIN_DAYS),
-              EVENT_MAX_DAYS,
-            );
-            // 日数を変えても期間合計は保ち、日平均・月平均換算を割り直す。
-            patch({ days });
-          }}
+          rangeText={`${EVENT_MIN_DAYS}〜${EVENT_MAX_DAYS}日`}
+          fullWidth
+          // 日数を変えても期間合計は保ち、日平均・月平均換算を割り直す。
+          onCommit={(days) => patch({ days })}
         />
         <TextField
           select
@@ -141,45 +145,45 @@ export const EventCard = ({
           label="指定方法"
           value={event.mode}
           onChange={(e) => patch({ mode: e.target.value as EventMode })}
+          sx={{ gridColumn: { sm: "1 / -1", md: "auto" } }}
         >
-          <MenuItem value="extra">通常ペースに追加で使う</MenuItem>
-          <MenuItem value="total">その期間の合計がこれ</MenuItem>
+          <MenuItem value="extra">普段の量に上乗せして使う量</MenuItem>
+          <MenuItem value="total">この期間に使う量の合計</MenuItem>
         </TextField>
         <NumberField
           label="期間合計"
           value={event.totalGb}
           format={formatTotal}
           unit="GB"
-          step={0.1}
           min={0}
           max={EVENT_MAX_TOTAL_GB}
-          onCommit={(value) => {
-            if (value >= 0) patch({ totalGb: value });
-          }}
+          rangeText={`0〜${formatLimit(EVENT_MAX_TOTAL_GB)}GB`}
+          fullWidth
+          onCommit={(totalGb) => patch({ totalGb })}
         />
         <NumberField
-          label="日平均換算"
+          label="1日あたり"
           value={perDay}
           format={formatDaily}
           unit="GB/日"
-          step={0.01}
           min={0}
-          onCommit={(value) => {
-            if (value >= 0) patch({ totalGb: value * event.days });
-          }}
+          max={maxPerDay}
+          rangeText={`0〜${formatLimit(maxPerDay)}GB/日`}
+          fullWidth
+          onCommit={(value) => patch({ totalGb: value * event.days })}
         />
         <NumberField
-          label="月平均換算"
+          label="月あたりに換算"
           value={monthlyEquivalentOf(event)}
           format={formatTotal}
           unit="GB/月"
-          step={0.1}
           min={0}
-          onCommit={(value) => {
-            if (value >= 0) {
-              patch({ totalGb: (value / DAYS_PER_MONTH) * event.days });
-            }
-          }}
+          max={maxPerMonth}
+          rangeText={`0〜${formatLimit(maxPerMonth)}GB/月`}
+          fullWidth
+          onCommit={(value) =>
+            patch({ totalGb: (value / DAYS_PER_MONTH) * event.days })
+          }
         />
       </Box>
       <Typography
@@ -195,10 +199,10 @@ export const EventCard = ({
       >
         期間：{event.start} 〜 {end}（{event.days}日間）。
         {event.mode === "extra"
-          ? `この期間は通常ペース ${formatF2(normalDailyGb)} GB/日 に +${formatF2(perDay)} GB/日 が乗り、1日あたり約 ${formatF2(normalDailyGb + perDay)} GB（通常の ${ratio(normalDailyGb + perDay)} 倍）として計算します。`
-          : `この期間の使用量そのものを ${formatF2(perDay)} GB/日（通常の ${ratio(perDay)} 倍）として計算します。通常より少なく指定すれば、使用が減る期間として扱います。`}
+          ? `この期間は普段の ${formatF2(normalDailyGb)} GB/日 に ${formatF2(perDay)} GB/日 を上乗せし、1日あたり約 ${formatF2(normalDailyGb + perDay)} GB（普段の ${ratio(normalDailyGb + perDay)} 倍）として計算します。`
+          : `この期間は1日あたり ${formatF2(perDay)} GB（普段の ${ratio(perDay)} 倍）として計算します。普段より少なくすれば、あまり使わない期間として扱います。`}
         {outside > 0
-          ? ` ※うち ${outside}日分は集計期間（開始日から365日間）の外にあるため反映しません。`
+          ? ` ※うち ${outside}日分は計算する1年（計算を始める日から365日間）の外なので、計算に入れません。`
           : ""}
       </Typography>
     </Paper>

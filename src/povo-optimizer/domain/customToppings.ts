@@ -6,11 +6,13 @@
 import {
   CUSTOM_CAPACITY_MAX_GB,
   CUSTOM_CAPACITY_MIN_GB,
+  CUSTOM_CAPACITY_STEP_GB,
   CUSTOM_PRICE_MAX_JPY,
   CUSTOM_PRICE_MIN_JPY,
   MAX_VALIDITY_DAYS,
   MIN_VALIDITY_DAYS,
 } from "../consts/model";
+import { isMultipleOf, parseNumberText } from "../utils/number";
 import type { Topping } from "./types";
 
 export type CustomToppingDraft = {
@@ -27,18 +29,26 @@ export type CustomToppingErrors = Partial<
   Record<"capacity" | "days" | "price", string>
 >;
 
-/** min〜max の数値なら返す。空欄・数値でない・範囲外は null。 */
+/** min〜max で step の整数倍の数値なら返す。空欄・数値でない・範囲外・刻みに合わないものは null。 */
 const parseInRange = (
   text: string,
   min: number,
   max: number,
+  step: number,
 ): number | null => {
-  if (text.trim() === "") return null;
-  const value = Number(text);
-  return Number.isFinite(value) && value >= min && value <= max ? value : null;
+  const value = parseNumberText(text);
+  return value !== null &&
+    value >= min &&
+    value <= max &&
+    isMultipleOf(value, step)
+    ? value
+    : null;
 };
 
 const formatLimit = (value: number) => value.toLocaleString("ja-JP");
+
+/** 容量の刻みの逆数（0.01GB 刻みなら 100）。 */
+const CAPACITY_SCALE = Math.round(1 / CUSTOM_CAPACITY_STEP_GB);
 
 export const validateCustomTopping = (
   draft: CustomToppingDraft,
@@ -50,15 +60,17 @@ export const validateCustomTopping = (
         draft.capacityText,
         CUSTOM_CAPACITY_MIN_GB,
         CUSTOM_CAPACITY_MAX_GB,
+        CUSTOM_CAPACITY_STEP_GB,
       );
   if (capacity === null) {
-    errors.capacity = `${CUSTOM_CAPACITY_MIN_GB}〜${formatLimit(CUSTOM_CAPACITY_MAX_GB)}GBで入力してください`;
+    errors.capacity = `${CUSTOM_CAPACITY_MIN_GB}〜${formatLimit(CUSTOM_CAPACITY_MAX_GB)}GB（${CUSTOM_CAPACITY_STEP_GB}GB単位）で入力してください`;
   }
 
   let days: number | null = null;
   if (draft.periodKind === "days") {
-    const value = Number(draft.daysText);
+    const value = parseNumberText(draft.daysText);
     if (
+      value !== null &&
       Number.isInteger(value) &&
       value >= MIN_VALIDITY_DAYS &&
       value <= MAX_VALIDITY_DAYS
@@ -73,9 +85,10 @@ export const validateCustomTopping = (
     draft.priceText,
     CUSTOM_PRICE_MIN_JPY,
     CUSTOM_PRICE_MAX_JPY,
+    1,
   );
   if (price === null) {
-    errors.price = `${formatLimit(CUSTOM_PRICE_MIN_JPY)}〜${formatLimit(CUSTOM_PRICE_MAX_JPY)}円で入力してください`;
+    errors.price = `${formatLimit(CUSTOM_PRICE_MIN_JPY)}〜${formatLimit(CUSTOM_PRICE_MAX_JPY)}円の整数で入力してください`;
   }
 
   if (capacity === null || price === null) return { topping: null, errors };
@@ -86,7 +99,10 @@ export const validateCustomTopping = (
     topping: {
       id: draft.id,
       name: draft.name.trim() || "追加トッピング",
-      capacityGb: capacity,
+      // 刻み（0.01GB）に丸めて、浮動小数の誤差を残さない。
+      capacityGb: Number.isFinite(capacity)
+        ? Math.round(capacity * CAPACITY_SCALE) / CAPACITY_SCALE
+        : capacity,
       period:
         draft.periodKind === "monthly"
           ? { kind: "monthly" }

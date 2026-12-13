@@ -191,18 +191,18 @@ const labelOf = (
       : "";
   const fillPart = fillUsed
     ? fillName
-      ? ` ＋ 不足分は ${fillName}`
-      : " ＋ 不足分を補充"
+      ? ` ＋ 足りない分は ${fillName} で買い足し`
+      : " ＋ 足りない分を買い足し"
     : "";
   switch (group.kind) {
     case "repeat":
-      return `${group.topping.name} を繰り返し購入${primeSuffix}`;
+      return `${group.topping.name} を繰り返し買う${primeSuffix}`;
     case "annualBase":
       return `${group.base.name} を年1回${fillPart}${primeSuffix}`;
     case "primeBundle":
       return `${group.bundle.name} を年1回${fillPart}`;
     case "subscription":
-      return `${group.sub.name} を継続${fillPart}${primeSuffix}`;
+      return `${group.sub.name} を毎月自動で買う${fillPart}${primeSuffix}`;
   }
 };
 

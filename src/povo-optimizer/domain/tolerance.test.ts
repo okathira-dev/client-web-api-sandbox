@@ -66,11 +66,37 @@ describe("追加購入の余裕", () => {
     const headroom = winner && headroomOf(winner, second ?? null);
     expect(headroom).toEqual({
       kind: "count",
-      diff: (second?.annualCost ?? 0) - (winner?.annualCost ?? 0),
+      diff:
+        Math.round(second?.annualCost ?? 0) -
+        Math.round(winner?.annualCost ?? 0),
       count: 1,
       unitPrice: 990,
     });
   });
+
+  test.each([
+    // [最適の年平均, 2番目の年平均, 期待する回数]
+    [12000.4, 12990.4, 0], // 差990円＝1回分ちょうど。1回でも買えば同額で、回数の少ない2番目が上になる。
+    [12000, 12991, 1],
+    [12000.4, 12000.6, 0], // 円に丸めると差は1円。
+    [12000, 12000, 0],
+  ] as const)(
+    "回数は円に丸めた差で数え、1回で差を使い切るなら0回（%s円 対 %s円）",
+    (winnerCost, secondCost, count) => {
+      const [base] = createSteadyEvaluator(contextOf())(2.78);
+      if (!base) throw new Error("評価がない");
+      const headroom = headroomOf(
+        { ...base, annualCost: winnerCost, unitPrice: 990 },
+        { ...base, annualCost: secondCost },
+      );
+      expect(headroom).toEqual({
+        kind: "count",
+        diff: Math.round(secondCost) - Math.round(winnerCost),
+        count,
+        unitPrice: 990,
+      });
+    },
+  );
 
   test("補充が起きていない買い方は、単価を決めずに差額だけを示す", () => {
     // 以前は補充の同額タイブレークで選ばれた「1GB（7日間）」の390円を単価にしていた。

@@ -66,3 +66,9 @@ export const shortDateOf = (iso: string): string => {
   const parts = parseIsoDate(iso);
   return parts ? `${parts.month}/${parts.day}` : iso;
 };
+
+/** 「2026年12月1日」のような表記。 */
+export const japaneseDateOf = (iso: string): string => {
+  const parts = parseIsoDate(iso);
+  return parts ? `${parts.year}年${parts.month}月${parts.day}日` : iso;
+};

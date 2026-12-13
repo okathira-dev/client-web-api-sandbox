@@ -1,26 +1,45 @@
 /**
- * 併用案の分枝限定法で使う、残りの期間にかかる代金の下限。
+ * イベント分を別に買う案の分枝限定法で使う、残りの期間にかかる代金の下限。
  *
- * ある時刻から集計の終わりまでに、跳ねる期間以外の日に使う量 G（GB）と、手持ちのバケットの期限より後で
- * 使う日数 L を賄うには、どのトッピングをどう組み合わせて買っても次を満たす必要がある。
+ * ある時刻から集計の終わりまでの使用量は、手持ちの残量・予定購入の容量・使い放題・これから買う
+ * トッピングのどれかで賄う。イベントの日（跳ねる期間の日）のうち使い放題で賄う日を k 日とすると、
+ *   使い放題の代金 ≥ k × （使い放題の1日あたりの最安値）
+ * 残り（通常の日と、使い放題で賄わないイベントの日）の量 G と、手持ちのバケットの期限より後の
+ * 通常の日数 L を、トッピングを買って賄うには次を満たす必要がある。
  *   Σ 容量 × 本数 ≥ G、Σ 有効日数 × 本数 ≥ L
- * 本数を実数に緩めた最小の代金（線形計画）は、実際の代金を超えない。最適解は高々2種類の組み合わせなので、
- * 1種類と2種類の組をすべて調べる。使い放題の容量は「その期間の最大の1日の使用量 × 有効日数」とみなす。
+ * 本数を実数に緩めた最小の代金（線形計画）は実際の代金を超えない。最適解は高々2種類の組み合わせなので、
+ * 1種類と2種類の組をすべて調べる。通常の日に置く使い放題の容量は「通常の日の最大の1日の使用量 × 有効日数」
+ * とみなす。k は使用量の多いイベントの日から選ぶのが最も有利で、代金は k について凸なので二分探索で最小にする。
  */
 
 import { CAPACITY_EPSILON_GB } from "../consts/model";
 import type { ScheduledPurchase, SimState, UsageProfile } from "./simulate";
 import type { RollingTopping } from "./types";
 
-export type ComboBound = {
-  /** d 日目以降の、跳ねる期間以外の使用量の合計。 */
-  usageFrom: number[];
-  /** d 日目以降の、跳ねる期間以外で使用量がある日数。 */
-  daysFrom: number[];
-  /** d 日目以降の、跳ねる期間以外の1日の使用量の最大。 */
-  maxRateFrom: number[];
-  toppings: readonly RollingTopping[];
+type SpikeTail = {
+  /** 使用量の多い順に並べたイベントの日の使用量の累積和（先頭は 0）。 */
+  prefix: number[];
 };
+
+export type ComboBound = {
+  /** d 日目以降の、イベントの日以外の使用量の合計。 */
+  usageFrom: number[];
+  /** d 日目以降の、イベントの日以外で使用量がある日数。 */
+  daysFrom: number[];
+  /** d 日目以降の、イベントの日以外の1日の使用量の最大。 */
+  maxRateFrom: number[];
+  /** イベントの日（日付順）とその日の使用量。 */
+  spikeDays: readonly { day: number; usage: number }[];
+  /** 使い放題の1日あたりの最安値。使い放題がなければ Infinity。 */
+  unlimitedPerDay: number;
+  toppings: readonly RollingTopping[];
+  /** 開始日ごとの SpikeTail。 */
+  tails: Map<number, SpikeTail>;
+  /** 通常の日の最大の使用量ごとの、線形計画で使うトッピング（効率の凸包に載るものだけ）。 */
+  itemsByRate: Map<number, LpItem[]>;
+};
+
+type LpItem = { price: number; cap: number; days: number };
 
 export const createComboBound = (
   profile: UsageProfile,
@@ -34,9 +53,15 @@ export const createComboBound = (
       rates[d] = segment.rate;
     }
   }
+  const spikeDays: { day: number; usage: number }[] = [];
   for (const { from, to } of spikeRanges) {
-    for (let d = Math.max(from, 0); d <= to && d < days; d++) rates[d] = 0;
+    for (let d = Math.max(from, 0); d <= to && d < days; d++) {
+      const usage = rates[d] as number;
+      if (usage > CAPACITY_EPSILON_GB) spikeDays.push({ day: d, usage });
+      rates[d] = 0;
+    }
   }
+  spikeDays.sort((a, b) => a.day - b.day);
   const usageFrom = new Array<number>(days + 1).fill(0);
   const daysFrom = new Array<number>(days + 1).fill(0);
   const maxRateFrom = new Array<number>(days + 1).fill(0);
@@ -47,12 +72,103 @@ export const createComboBound = (
       (daysFrom[d + 1] as number) + (rate > CAPACITY_EPSILON_GB ? 1 : 0);
     maxRateFrom[d] = Math.max(maxRateFrom[d + 1] as number, rate);
   }
-  return { usageFrom, daysFrom, maxRateFrom, toppings };
+  let unlimitedPerDay = Number.POSITIVE_INFINITY;
+  for (const topping of toppings) {
+    if (!Number.isFinite(topping.capacityGb)) {
+      unlimitedPerDay = Math.min(
+        unlimitedPerDay,
+        topping.price / topping.period.days,
+      );
+    }
+  }
+  return {
+    usageFrom,
+    daysFrom,
+    maxRateFrom,
+    spikeDays,
+    unlimitedPerDay,
+    toppings,
+    tails: new Map(),
+    itemsByRate: new Map(),
+  };
+};
+
+const cross = (o: LpItem, a: LpItem, b: LpItem) =>
+  (a.cap / a.price - o.cap / o.price) * (b.days / b.price - o.days / o.price) -
+  (a.days / a.price - o.days / o.price) * (b.cap / b.price - o.cap / o.price);
+
+/**
+ * 1円あたりの容量・日数の点の、右上の凸包に載るトッピングだけを残す。
+ * 凸包の内側のトッピングは、両隣の組み合わせより割高なので線形計画の最適解に現れない。
+ */
+const hullItems = (items: readonly LpItem[]): LpItem[] => {
+  const sorted = [...items].sort(
+    (a, b) =>
+      a.cap / a.price - b.cap / b.price || b.days / b.price - a.days / a.price,
+  );
+  // 容量の効率が上がるにつれて日数の効率が下がる（パレート最適な）ものだけ。
+  const pareto: LpItem[] = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const item = sorted[i] as LpItem;
+    const last = pareto[pareto.length - 1];
+    if (!last || item.days / item.price > last.days / last.price) {
+      pareto.push(item);
+    }
+  }
+  pareto.reverse();
+  const hull: LpItem[] = [];
+  for (const item of pareto) {
+    while (
+      hull.length >= 2 &&
+      cross(
+        hull[hull.length - 2] as LpItem,
+        hull[hull.length - 1] as LpItem,
+        item,
+      ) >= 0
+    ) {
+      hull.pop();
+    }
+    hull.push(item);
+  }
+  return hull;
+};
+
+const itemsOf = (bound: ComboBound, maxRate: number): LpItem[] => {
+  const cached = bound.itemsByRate.get(maxRate);
+  if (cached) return cached;
+  const items = hullItems(
+    bound.toppings.map((topping) => ({
+      price: topping.price,
+      cap: Number.isFinite(topping.capacityGb)
+        ? topping.capacityGb
+        : Math.max(maxRate, CAPACITY_EPSILON_GB) * topping.period.days,
+      days: topping.period.days,
+    })),
+  );
+  bound.itemsByRate.set(maxRate, items);
+  return items;
+};
+
+/** 日 start 以降のイベントの日の使用量（多い順の累積和）。 */
+const spikeTailOf = (bound: ComboBound, start: number): SpikeTail => {
+  const cached = bound.tails.get(start);
+  if (cached) return cached;
+  const usages = bound.spikeDays
+    .filter(({ day }) => day >= start)
+    .map(({ usage }) => usage)
+    .sort((a, b) => b - a);
+  const prefix = [0];
+  for (const usage of usages) {
+    prefix.push((prefix[prefix.length - 1] as number) + usage);
+  }
+  const tail = { prefix };
+  bound.tails.set(start, tail);
+  return tail;
 };
 
 /** Σ cap·x ≥ gb、Σ days·x ≥ span、x ≥ 0 のもとでの Σ price·x の最小（線形計画）。 */
 const coverCostLowerBound = (
-  items: readonly { price: number; cap: number; days: number }[],
+  items: readonly LpItem[],
   gb: number,
   span: number,
 ): number => {
@@ -107,16 +223,31 @@ export const futureCostLowerBound = (
   }
   // 使い放題の期限までに使う分は無料。期限が日の途中なら、その日はまるごと無料とみなす。
   const paidFrom = Math.min(days, Math.max(from, Math.ceil(unlimitedUntil)));
-  const gb = Math.max(0, (bound.usageFrom[paidFrom] as number) - freeGb);
+  const normalGb = bound.usageFrom[paidFrom] as number;
+  const { prefix } = spikeTailOf(bound, paidFrom);
+  const spikeCount = prefix.length - 1;
+  const spikeGb = prefix[spikeCount] as number;
   const spanFrom = Math.min(days, Math.max(from, Math.ceil(coveredUntil)));
   const span = bound.daysFrom[spanFrom] as number;
-  const maxRate = bound.maxRateFrom[from] as number;
-  const items = bound.toppings.map((topping) => ({
-    price: topping.price,
-    cap: Number.isFinite(topping.capacityGb)
-      ? topping.capacityGb
-      : Math.max(maxRate, CAPACITY_EPSILON_GB) * topping.period.days,
-    days: topping.period.days,
-  }));
-  return coverCostLowerBound(items, gb, span);
+  const items = itemsOf(bound, bound.maxRateFrom[from] as number);
+  // 使用量の多いイベントの日から k 日を使い放題で賄うときの下限。
+  const costWith = (k: number) =>
+    (k > 0 ? k * bound.unlimitedPerDay : 0) +
+    coverCostLowerBound(
+      items,
+      Math.max(0, normalGb + spikeGb - (prefix[k] as number) - freeGb),
+      span,
+    );
+  if (!Number.isFinite(bound.unlimitedPerDay) || spikeCount === 0) {
+    return costWith(0);
+  }
+  // costWith は k について凸。増分が負でなくなる最初の k を二分探索で探す。
+  let lo = 0;
+  let hi = spikeCount;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (costWith(mid + 1) - costWith(mid) >= 0) hi = mid;
+    else lo = mid + 1;
+  }
+  return costWith(lo);
 };

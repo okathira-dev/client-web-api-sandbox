@@ -1,9 +1,10 @@
-/** 突発利用の判定文を組み立てる。 */
+/** イベントを入れた1年の判定文を組み立てる。 */
 
 import type { EventAnalysis } from "../../domain/eventAnalysis";
 import type { ComboMethod, DedicatedMethod } from "../../domain/spikeCombo";
+import type { LiteralEvaluation } from "../../domain/strategies";
 import { addDaysIso, shortDateOf } from "../../utils/date";
-import { formatF1, formatSigned, formatYen } from "../../utils/format";
+import { formatF1, formatYen } from "../../utils/format";
 
 export const dayLabelOf = (horizonStart: string, index: number) =>
   shortDateOf(addDaysIso(horizonStart, index));
@@ -12,7 +13,7 @@ export const rangeLabelOf = (horizonStart: string, from: number, to: number) =>
   dayLabelOf(horizonStart, from) +
   (to > from ? `〜${dayLabelOf(horizonStart, to)}` : "");
 
-/** 置いた日の一覧。同じ日に複数本なら「×本数」を付ける。多いときは先頭だけ。 */
+/** 買う日の一覧。同じ日に複数回なら「×回数」を付ける。多いときは先頭だけ。 */
 const purchaseDaysLabel = (method: DedicatedMethod, horizonStart: string) => {
   const shown = method.purchases.slice(0, 6).map(({ day, count }) => {
     const label = dayLabelOf(horizonStart, day);
@@ -22,71 +23,143 @@ const purchaseDaysLabel = (method: DedicatedMethod, horizonStart: string) => {
   return rest > 0 ? `${shown.join("・")} ほか${rest}日` : shown.join("・");
 };
 
+/** イベントの期間ごとの買い方を1文にする。 */
 export const describeMethod = (method: ComboMethod, horizonStart: string) => {
   const range = rangeLabelOf(horizonStart, method.from, method.to);
-  const excess = `跳ね分 ${formatF1(method.excessGb)} GB`;
+  const extra = `普段より ${formatF1(method.excessGb)} GB 多い`;
   if (method.kind === "absorb") {
-    return `${range} の${excess}は通常の買い方で吸収`;
+    return `${range}（${extra}）：別には買わず、この買い方のまま使う`;
   }
   if (method.kind === "covered") {
-    return `${range} の${excess}は前の期間に置いた使い放題の有効期間内`;
+    return `${range}（${extra}）：前のイベントで買った使い放題の有効期間内`;
   }
   const days = purchaseDaysLabel(method, horizonStart);
+  const partial = method.partial ? "。残りはこの買い方のまま使う" : "";
   if (method.kind === "unlimited") {
-    return `${range} は ${method.topping.name} を ${method.count}本（${days}、${formatYen(method.topping.price)}円 × ${method.count} = ${formatYen(method.cost)}円、${excess}）`;
+    return `${range}（${extra}）：${method.topping.name} を ${method.count}回（${days}）、${formatYen(method.topping.price)}円 × ${method.count} = ${formatYen(method.cost)}円${partial}`;
   }
-  return `${range} の${excess}は ${method.topping.name} を専用に ${method.count}本（${days}）買って ${formatYen(method.cost)}円で賄う`;
+  return `${range}（${extra}）：${method.topping.name} を別に ${method.count}回（${days}）、${formatYen(method.cost)}円${partial}`;
 };
 
-/** 判定文。イベントがなければ null。 */
+export type Verdict = {
+  /** 結論の1〜2文。 */
+  headline: string;
+  /** 箇条書きにする内訳・比較・注意。 */
+  points: string[];
+};
+
+/** 1年の終わりに残る分を差し引いた額（続けて使うときの目安）。 */
+const netOf = (cost: number, carryOverValue: number) => cost - carryOverValue;
+
+/**
+ * 実際の買い方として同じか。買い足しが一度も起きなければ、買い足し用のトッピングが違っても
+ * 買うものは同じなので、金額・回数・量で比べる。
+ */
+const samePurchases = (a: LiteralEvaluation, b: LiteralEvaluation) =>
+  a.key === b.key ||
+  (Math.round(a.annualCost) === Math.round(b.annualCost) &&
+    a.buysPerYear === b.buysPerYear &&
+    Math.abs(a.boughtGbPerYear - b.boughtGbPerYear) < 0.005);
+
+/** イベントによる支払額の変化を1文にする。 */
+const changeSentence = (before: number, after: number) => {
+  const diff = Math.round(after) - Math.round(before);
+  if (diff === 0) {
+    return `イベントがあっても、この1年の支払額は変わりません（${formatYen(after)}円）。`;
+  }
+  return `イベントで、この1年の支払額が ${formatYen(Math.abs(diff))}円${diff > 0 ? "増えます" : "減ります"}（${formatYen(before)}円 → ${formatYen(after)}円）。`;
+};
+
+/**
+ * 判定文。比較の相手は「イベントがないときの、この1年の最安」をイベント込みで回した額。
+ * イベントがなければ null。
+ */
 export const verdictOf = (
   analysis: EventAnalysis,
   eventNames: string,
   horizonStart: string,
-): string | null => {
-  const { best, combo, normalWinner, normalWinnerBaseline } = analysis;
+): Verdict | null => {
+  const { best, plainBest, plainBestWithEvents, normalWinnerBaseline } =
+    analysis;
   if (!best) return null;
-  const methodsText = (methods: readonly ComboMethod[]) =>
-    methods.map((m) => describeMethod(m, horizonStart)).join("／");
-  // 通常時の最適は、通常ペースで回したときの表記で呼ぶ。
-  const normalName = normalWinnerBaseline?.label ?? normalWinner?.label ?? "";
-  const normalPart = normalWinner
-    ? `通常時の最適「${normalName}」のまま跳ね分も賄うと ${formatYen(normalWinner.annualCost)}円`
-    : "";
-  // 通常時は補充が要らず、イベントで初めて補充が起きる場合は、補充に使うトッピングを添える。
-  const fillNote =
-    normalWinner?.kind !== "repeat" &&
-    normalWinner?.fillUsed &&
-    normalWinner.fill &&
-    !normalWinnerBaseline?.fillUsed
-      ? `（容量が足りなくなる分は ${normalWinner.fill.name} で補充）`
-      : "";
-  let text: string;
+  const points: string[] = [];
+  const tentative = analysis.comboSearchTruncated ? "（暫定）" : "";
+  let headline: string;
+
+  // イベントがないときの最安のまま使った場合との比較。
+  const comparePlain = (bestCost: number, bestCarry: number) => {
+    if (!plainBest || !plainBestWithEvents) return;
+    const diff =
+      Math.round(plainBestWithEvents.annualCost) - Math.round(bestCost);
+    points.push(
+      diff > 0
+        ? `イベントがないときの最安「${plainBest.label}」のまま使うと ${formatYen(plainBestWithEvents.annualCost)}円で、${formatYen(diff)}円高くなります。`
+        : `イベントがないときの最安「${plainBest.label}」のまま使っても同じ ${formatYen(plainBestWithEvents.annualCost)}円です（買う回数が少ない方、次に買う量が多い方を上にしています）。`,
+    );
+    const plainNet = netOf(
+      plainBestWithEvents.annualCost,
+      plainBestWithEvents.sim.carryOverValue,
+    );
+    if (
+      diff > 0 &&
+      plainBestWithEvents.sim.carryOverValue >= 1 &&
+      Math.round(plainNet) <= Math.round(netOf(bestCost, bestCarry))
+    ) {
+      points.push(
+        `ただし「${plainBest.label}」は、1年の終わりに約 ${formatYen(plainBestWithEvents.sim.carryOverValue)}円分（有効期間が残っている容量）を翌年に持ち越します。その分を差し引いた目安では「${plainBest.label}」のほうが安いか同じなので、翌年も続けて使うなら、乗り換えなくても損はしない見込みです。`,
+      );
+    }
+  };
+
   if (best.kind === "combo") {
     const c = best.combo;
-    text = `イベント（${eventNames}）を反映すると、跳ねた日だけ専用のバケットで逃がす併用案が最安です。「${c.base.label} ＋ 突発専用プラン」で ${formatYen(c.cost)}円（通常の買い方 ${formatYen(c.cost - c.dedicatedCost)}円 ＋ 専用 ${formatYen(c.dedicatedCost)}円）。内訳：${methodsText(c.methods)}。`;
-    if (normalWinner) {
-      text += `${normalPart}${fillNote}で、差は ${formatYen(normalWinner.annualCost - c.cost)}円です。`;
+    headline = `${tentative}イベント（${eventNames}）の日だけ別にトッピングを買い、ふだんは「${c.base.label}」を続けるのが、この1年の最安です。支払額は ${formatYen(c.cost)}円（ふだんの分 ${formatYen(c.cost - c.dedicatedCost)}円 ＋ イベント分 ${formatYen(c.dedicatedCost)}円）。`;
+    for (const method of c.methods) {
+      points.push(describeMethod(method, horizonStart));
     }
-  } else if (normalWinner && best.evaluation.key === normalWinner.key) {
-    const baseline = normalWinnerBaseline?.annualCost ?? 0;
-    text = `イベント（${eventNames}）を反映しても、最適は通常時と同じ「${normalName}」です${fillNote}。この買い方の1年の実額は、通常ペースで ${formatYen(baseline)}円 → イベント込みで ${formatYen(normalWinner.annualCost)}円（${formatSigned(normalWinner.annualCost - baseline, formatYen)}円）です。`;
+    comparePlain(c.cost, c.carryOverValue);
+  } else if (
+    plainBest &&
+    plainBestWithEvents &&
+    samePurchases(best.evaluation, plainBestWithEvents)
+  ) {
+    headline = `${tentative}イベント（${eventNames}）があっても、この1年の最安は「${plainBest.label}」のままです。`;
+    points.push(
+      changeSentence(plainBest.annualCost, best.evaluation.annualCost),
+    );
+    const fill = best.evaluation.fill;
+    if (
+      best.evaluation.kind !== "repeat" &&
+      best.evaluation.fillUsed &&
+      fill &&
+      !plainBest.fillUsed
+    ) {
+      points.push(`容量が足りなくなる分は ${fill.name} で買い足します。`);
+    }
   } else {
-    text = `イベント（${eventNames}）を反映すると最適が変わります。この1年間での最安は「${best.evaluation.label}」で ${formatYen(best.evaluation.annualCost)}円です。`;
-    if (normalWinner) {
-      text += `${normalPart}${fillNote}で、差は ${formatYen(normalWinner.annualCost - best.evaluation.annualCost)}円です。`;
-    }
+    const e: LiteralEvaluation = best.evaluation;
+    headline = `${tentative}イベント（${eventNames}）を入れると、この1年の最安は「${e.label}」に変わります。支払額は ${formatYen(e.annualCost)}円です。`;
+    comparePlain(e.annualCost, e.sim.carryOverValue);
   }
-  if (combo && best.kind !== "combo") {
-    const bestCost = best.evaluation.annualCost;
-    text +=
-      Math.round(combo.cost) === Math.round(bestCost)
-        ? ` 突発専用プランの併用案も ${formatYen(combo.cost)}円で同額です（購入回数が少ない方、同じなら購入量が多い方を上位にしています）。内訳：${methodsText(combo.methods)}。`
-        : ` 突発専用プランの併用案（${formatYen(combo.cost)}円）も計算しましたが、この跳ね方では通常の買い方で賄う方が安くなります。内訳：${methodsText(combo.methods)}。`;
+
+  // イベントがなくても、1年で区切ると長く続けたときの最安と違う買い方が安くなる場合の説明。
+  if (
+    plainBest &&
+    normalWinnerBaseline &&
+    !samePurchases(plainBest, normalWinnerBaseline) &&
+    Math.round(plainBest.annualCost) <
+      Math.round(normalWinnerBaseline.annualCost)
+  ) {
+    const carry = normalWinnerBaseline.sim.carryOverValue;
+    points.push(
+      `イベントがなくても、この1年だけなら「${plainBest.label}」（${formatYen(plainBest.annualCost)}円）のほうが、結論の「${normalWinnerBaseline.label}」（${formatYen(normalWinnerBaseline.annualCost)}円）より安くなります。${carry >= 1 ? `結論の買い方は約 ${formatYen(carry)}円分を翌年に持ち越すためで、` : "1年で区切ると買う時期によって差が出るためで、"}長く続けるなら結論の買い方が安くなります。`,
+    );
   }
+
   if (analysis.comboSearchTruncated) {
-    text +=
-      " 跳ねる期間が非常に多いため、併用案は計算量の上限までの組み合わせから選んでいます（より安い組み合わせが残っている可能性があります）。";
+    points.push(
+      "イベントの期間が多いため、イベント分を別に買う組み合わせは計算量の上限まで調べた中での最安です。もっと安い組み合わせが残っている可能性があります。",
+    );
   }
-  return text;
+  return { headline, points };
 };

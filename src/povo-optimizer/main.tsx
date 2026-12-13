@@ -17,6 +17,19 @@ const theme = createTheme({
       '"Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", Meiryo, system-ui, sans-serif',
   },
   shape: { borderRadius: 4 },
+  components: {
+    // 入力欄の枠線は標準だと背景とのコントラスト比が 3:1 に届かないため、濃くする。
+    MuiOutlinedInput: {
+      styleOverrides: {
+        notchedOutline: ({ theme }) => ({
+          borderColor: "rgba(0, 0, 0, 0.5)",
+          ...theme.applyStyles("dark", {
+            borderColor: "rgba(255, 255, 255, 0.45)",
+          }),
+        }),
+      },
+    },
+  },
 });
 
 const rootEl = document.getElementById("root");

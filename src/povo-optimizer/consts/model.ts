@@ -16,7 +16,7 @@ export const HORIZON_DAYS = DAYS_PER_YEAR;
 export const SUBSCRIPTION_DELIVERIES_PER_YEAR = 12;
 
 /**
- * サブスクの定常値は、閏年を含む4年間（48回の更新）を日次で回して1年あたりに直す。
+ * サブスクの定常値は、閏年を含む4年間（48回の更新）を連続時間のシミュレーションで回し、365日あたりに直す。
  * 月の長さ（28〜31日）の違いを平均するため。
  */
 export const SUBSCRIPTION_STEADY_YEARS = 4;
@@ -56,10 +56,23 @@ export const EVENT_MAX_TOTAL_GB = 100_000;
 export const RANKING_LIMIT = 8;
 export const EVENT_RANKING_LIMIT = 6;
 /**
- * 突発専用プランの併用案を探すときに、期間ごとにシミュレーションを進める回数の上限（1回の判定あたり）。
- * 通常はこの範囲で全組み合わせを調べ終わる。超えたときは、それまでに見つけた最安を使う。
+ * イベント分を別に買う案を探すときに、期間ごとにシミュレーションを進める回数の上限（1回の判定あたり）。
+ * 元にする買い方ごとに等分し、使い残しは後の買い方に回す（打ち切られた買い方は残りで調べ直す）。
+ * イベントが数件までなら、この範囲で全候補を調べ終わる。
+ * 超えたときは、それまでに見つけた最安を「暫定」として使う。
  */
-export const COMBO_SEARCH_NODE_BUDGET = 60_000;
+export const COMBO_SEARCH_NODE_BUDGET = 100_000;
+/** 探索の前に、元にする買い方ごとに貪欲に1通りだけたどるときの回数の上限。 */
+export const COMBO_DIVE_NODE_BUDGET = 2_000;
+/** 探索の前に、見つけた案を1期間ずつ入れ替えて改善する回数。 */
+export const COMBO_IMPROVE_PASSES = 3;
+/**
+ * 期間ごとの候補の数。使い放題は普段より多い分が大きい日から k 日に置き、k はこの日数まで1日ずつ、
+ * それより先は間引いて最後に全日。専用のトッピングは先頭から k 本で、k はこの本数まで1本ずつ、
+ * それより先は約1.5倍ずつ増やして最後に全本数。
+ */
+export const COMBO_UNLIMITED_DENSE_DAYS = 62;
+export const COMBO_DEDICATED_DENSE_COUNT = 4;
 
 /** グラフの横軸の上限（月平均）と、単独繰り返しの線を描くカタログのトッピング。 */
 export const CHART_MAX_AVG_GB = 40;

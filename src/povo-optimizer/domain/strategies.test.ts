@@ -1,8 +1,10 @@
 import { AVG_MONTHLY_MAX_GB, CHART_MAX_AVG_GB } from "../consts/model";
 import { contextOf } from "./__fixtures__/context";
 import { analyzeEvents } from "./eventAnalysis";
+import { buildEventDaily, type UsageEvent } from "./events";
 import { buildRangeTable, chartHundredths, envelopeSeries } from "./rangeTable";
 import { evenProfile, simulate } from "./simulate";
+import { spikeGroupsOf, spikeOptionsOf } from "./spikeCombo";
 import {
   compareEvaluations,
   createSteadyEvaluator,
@@ -178,33 +180,36 @@ describe("追加トッピング", () => {
 describe("突発専用プラン", () => {
   test("専用トッピングは跳ね分を賄う日に分けて置く", () => {
     const ctx = contextOf();
-    const winner = createSteadyEvaluator(ctx)(2.78)[0] ?? null;
-    const analysis = analyzeEvents(
-      2.78,
-      [
-        {
-          id: "long",
-          label: "長期",
-          start: "2026-12-01",
-          days: 60,
-          mode: "extra",
-          totalGb: 50,
-        },
-      ],
-      ctx,
-      winner,
+    const events: UsageEvent[] = [
+      {
+        id: "long",
+        label: "長期",
+        start: "2026-12-01",
+        days: 60,
+        mode: "extra",
+        totalGb: 50,
+      },
+    ];
+    // 3GB（30日間）で跳ね分（60日で50GB）をすべて賄う選び方は、尽きる日ごとに1回ずつ置く。
+    const [group] = spikeGroupsOf(
+      buildEventDaily(2.78, events, ctx.horizonStart),
     );
-    const method = analysis.combo?.methods[0];
-    expect(method?.kind).toBe("bucket");
-    if (method?.kind === "bucket") {
-      const days = method.purchases.map((p) => p.day);
+    const full = spikeOptionsOf(group ? [group] : [], ctx)[0]?.find(
+      (option) =>
+        option.kind === "bucket" && option.full && option.topping.id === "3g30",
+    );
+    expect(full?.kind).toBe("bucket");
+    if (full?.kind === "bucket") {
+      const days = full.injections.map((p) => p.day);
       expect(new Set(days).size).toBe(days.length);
       expect(days.length).toBeGreaterThan(1);
     }
-    // 全部を初日に置くプロトタイプ（18,760円）より安い。
-    expect(
-      Math.round(analysis.combo?.cost ?? Number.POSITIVE_INFINITY),
-    ).toBeLessThan(18760);
+    // 全部を初日に置くプロトタイプ（18,760円）より安い。60GBに30GBを1回足す案（15,980円）になる。
+    const winner = createSteadyEvaluator(ctx)(2.78)[0] ?? null;
+    const analysis = analyzeEvents(2.78, events, ctx, winner);
+    expect(Math.round(analysis.combo?.cost ?? Number.POSITIVE_INFINITY)).toBe(
+      15980,
+    );
   });
 
   test("通常ペースの集計期間では、年間ベースは1回だけ買う", () => {

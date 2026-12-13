@@ -1,20 +1,7 @@
-import { Box, Chip, Stack, Typography } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 
 import { PRICE_AS_OF } from "../../consts/catalog";
-import { parseIsoDate } from "../../utils/date";
-
-const priceDate = (() => {
-  const parts = parseIsoDate(PRICE_AS_OF);
-  return parts ? `${parts.year}年${parts.month}月${parts.day}日` : PRICE_AS_OF;
-})();
-
-const CHIPS = [
-  `価格時点 ${priceDate}（税込）`,
-  "基本料0円前提（通話料・SMSは含まない）",
-  "購入は残量が尽きた時点（ジャストインタイム）",
-  "換算は 月＝30日・年＝365日",
-  "サブスクだけは暦月で更新",
-];
+import { japaneseDateOf } from "../../utils/date";
 
 export const Intro = () => (
   <Box
@@ -41,20 +28,13 @@ export const Intro = () => (
         pr: { xs: 4, md: 0 },
       }}
     >
-      月平均の使用量を入れると、povo2.0 のデータトッピングの買い方をすべて比べ、
-      長く使い続けたときの年コストが最小になる買い方を1つに決めます。月平均がどこまで変わると最適が切り替わるか、
-      旅行などで特定の日・期間だけ多く使うときにどう買うのが安いか（使い放題や専用トッピングで逃がす案を含む）も計算します。
-      Amazonプライムの要否と、期間限定などのトッピングの追加にも対応します。計算はすべてブラウザー内で行い、入力は送信しません。
+      月平均の使用量を入れると、povo2.0
+      のデータトッピングをいちばん安く買う方法を計算します。旅行などで多く使う日がある場合や、Amazonプライムも必要な場合にも対応します。
     </Typography>
-    <Stack
-      direction="row"
-      useFlexGap
-      spacing={1}
-      sx={{ flexWrap: "wrap", mt: 1.5 }}
-    >
-      {CHIPS.map((label) => (
-        <Chip key={label} size="small" variant="outlined" label={label} />
-      ))}
-    </Stack>
+    <Typography sx={{ mt: 0.75, fontSize: 12.5, color: "text.secondary" }}>
+      価格は{japaneseDateOf(PRICE_AS_OF)}
+      時点（税込）。計算はブラウザー内で行い、入力した内容は送信しません。前提は「07
+      計算のしくみ」にまとめています。
+    </Typography>
   </Box>
 );

@@ -11,6 +11,10 @@ type RankRowProps = {
   highlighted?: boolean;
 };
 
+/**
+ * 順位表の1行。狭い画面では金額を名前の下に回し、名前の幅を確保する。
+ * 名前は長い英数字でも折り返す（WCAG 1.4.10 リフロー）。
+ */
 export const RankRow = ({
   position,
   name,
@@ -25,7 +29,10 @@ export const RankRow = ({
     variant="outlined"
     sx={{
       display: "grid",
-      gridTemplateColumns: "34px 1fr auto",
+      gridTemplateColumns: {
+        xs: "28px minmax(0, 1fr)",
+        sm: "34px minmax(0, 1fr) auto",
+      },
       columnGap: 1.5,
       rowGap: 0.75,
       alignItems: "center",
@@ -35,6 +42,7 @@ export const RankRow = ({
       borderWidth: highlighted ? 2 : 1,
       borderColor: highlighted ? "primary.main" : "divider",
       listStyle: "none",
+      overflowWrap: "anywhere",
     }}
   >
     <Typography
@@ -56,7 +64,12 @@ export const RankRow = ({
         {detail}
       </Typography>
     </Box>
-    <Box sx={{ textAlign: "right" }}>
+    <Box
+      sx={{
+        gridColumn: { xs: "2", sm: "auto" },
+        textAlign: { xs: "left", sm: "right" },
+      }}
+    >
       <Typography
         sx={{
           fontFamily: "monospace",
@@ -81,9 +94,17 @@ export const RankRow = ({
   </Paper>
 );
 
-export const RankList = ({ children }: { children: ReactNode }) => (
+export const RankList = ({
+  label,
+  children,
+}: {
+  /** 一覧の名前（支援技術向け）。 */
+  label: string;
+  children: ReactNode;
+}) => (
   <Box
     component="ol"
+    aria-label={label}
     sx={{ display: "flex", flexDirection: "column", gap: 1, p: 0, m: 0 }}
   >
     {children}

@@ -84,6 +84,11 @@ export type SimResult = {
   wasteGb: number;
   /** 補充トッピングがなく賄えなかった量。0 より大きければ、その買い方では使用量を賄えない。 */
   shortageGb: number;
+  /**
+   * 集計の終わりに残っていて、その後も使えるバケットの見積もり額。翌年に持ち越す分の目安で、
+   * 1本ごとに「価格 × min(残量の割合, 残りの有効期間の割合)」とする（使い放題は残りの有効期間の割合）。
+   */
+  carryOverValue: number;
   /** record を指定したときだけ記録する。 */
   purchases: SimPurchase[];
 };
@@ -93,7 +98,15 @@ export type SimOptions = {
   record?: boolean;
 };
 
-export type Lot = { remaining: number; expiry: number; unlimited: boolean };
+export type Lot = {
+  remaining: number;
+  expiry: number;
+  unlimited: boolean;
+  /** 持ち越しの見積もり用：このバケットの代金・購入時の容量・有効期間（日）。 */
+  price: number;
+  capacityGb: number;
+  validity: number;
+};
 
 export const scheduledOf = (
   topping: { id: string; capacityGb: number; price: number },
@@ -136,6 +149,7 @@ export const initialSimState = (): SimState => ({
     boughtGb: 0,
     wasteGb: 0,
     shortageGb: 0,
+    carryOverValue: 0,
     purchases: [],
   },
 });
@@ -210,6 +224,9 @@ export const advanceSim = (
         remaining: purchase.capacityGb * count,
         expiry: purchase.expiryDay,
         unlimited: !Number.isFinite(purchase.capacityGb),
+        price: purchase.price * count,
+        capacityGb: purchase.capacityGb * count,
+        validity: purchase.expiryDay - purchase.day,
       });
       account({
         at: purchase.day,
@@ -307,6 +324,9 @@ export const advanceSim = (
         remaining: fill.capacityGb,
         expiry: t + validity,
         unlimited: unlimitedFill,
+        price: fill.price,
+        capacityGb: fill.capacityGb,
+        validity,
       });
       account({
         at: t,
@@ -321,13 +341,20 @@ export const advanceSim = (
     }
 
     const depletion = t + active.remaining / rate;
-    if (depletion <= boundary + TIME_EPSILON) {
+    if (depletion <= boundary) {
       active.remaining = 0;
       lots = lots.filter((lot) => lot !== active);
-      t = Math.min(depletion, boundary);
+      t = depletion;
       continue;
     }
-    active.remaining -= rate * (boundary - t);
+    // 尽きる時刻が境界よりわずかに後でも、残量は容量の誤差で判定する（時刻の誤差で捨てない）。
+    const left = active.remaining - rate * (boundary - t);
+    if (left <= CAPACITY_EPSILON_GB) {
+      active.remaining = 0;
+      lots = lots.filter((lot) => lot !== active);
+    } else {
+      active.remaining = left;
+    }
     t = boundary;
   }
 
@@ -336,18 +363,30 @@ export const advanceSim = (
   state.segment = segment;
 };
 
+/** 集計の終わり（時刻 end）に残るバケットの、その後に使える分の見積もり額。 */
+const carryOverOf = (lot: Lot, end: number): number => {
+  if (lot.validity <= 0) return 0;
+  const timeShare = Math.min(1, Math.max(0, (lot.expiry - end) / lot.validity));
+  if (lot.unlimited) return lot.price * timeShare;
+  if (lot.capacityGb <= 0) return 0;
+  const gbShare = Math.min(1, Math.max(0, lot.remaining / lot.capacityGb));
+  return lot.price * Math.min(timeShare, gbShare);
+};
+
 /**
- * 集計の終わりまでに期限が来る残量を失効に数えて、結果を返す。終わった後も使えるものは数えない。
- * 状態は profile.days まで進めてあること。
+ * 集計の終わりまでに期限が来る残量を失効に数えて、結果を返す。終わった後も使えるものは失効に数えず、
+ * 持ち越しの見積もり額（carryOverValue）に入れる。状態は profile.days まで進めてあること。
  */
 export const finishSim = (
   state: SimState,
   profile: UsageProfile,
 ): SimResult => {
-  const result = { ...state.result };
+  const result = { ...state.result, carryOverValue: 0 };
   for (const lot of state.lots) {
-    if (lot.expiry <= profile.days + TIME_EPSILON && !lot.unlimited) {
-      result.wasteGb += lot.remaining;
+    if (lot.expiry <= profile.days + TIME_EPSILON) {
+      if (!lot.unlimited) result.wasteGb += lot.remaining;
+    } else {
+      result.carryOverValue += carryOverOf(lot, profile.days);
     }
   }
   return result;

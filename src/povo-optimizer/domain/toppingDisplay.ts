@@ -9,7 +9,7 @@ export const capacityLabelOf = (topping: Pick<Topping, "capacityGb">) =>
 
 export const periodLabelOf = (topping: Pick<Topping, "period">) =>
   topping.period.kind === "monthly"
-    ? "毎月（暦月で自動購入）"
+    ? "毎月自動で購入（次の購入日の前日まで）"
     : `購入から${topping.period.days}日間`;
 
 export const priceUnitOf = (topping: Pick<Topping, "period">) =>

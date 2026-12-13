@@ -32,16 +32,21 @@ export const RangeTable = () => {
         component="h3"
         sx={{ fontWeight: 900, fontSize: 15.5, mb: 1 }}
       >
-        月平均ごとの最適（{AVG_MONTHLY_MIN_GB}〜{AVG_MONTHLY_MAX_GB}GB、
-        {SWITCH_SCAN_STEP_GB}GB刻み）
+        月平均ごとのいちばん安い買い方（{AVG_MONTHLY_MIN_GB}〜
+        {AVG_MONTHLY_MAX_GB}GB、{SWITCH_SCAN_STEP_GB}GB刻み）
       </Typography>
-      <TableContainer>
-        <Table size="small" aria-label="月平均ごとの最適な買い方">
+      {/* 狭い画面では横にスクロールする。キーボードでもスクロールできるようフォーカスを受ける。 */}
+      <TableContainer
+        tabIndex={0}
+        role="region"
+        aria-label="月平均ごとのいちばん安い買い方の表（横にスクロールできます）"
+      >
+        <Table size="small" aria-label="月平均ごとのいちばん安い買い方">
           <TableHead>
             <TableRow>
               <TableCell>月平均</TableCell>
-              <TableCell>最適の買い方</TableCell>
-              <TableCell align="right">年コスト</TableCell>
+              <TableCell sx={{ minWidth: 220 }}>いちばん安い買い方</TableCell>
+              <TableCell align="right">年平均</TableCell>
               <TableCell align="right">30日あたり</TableCell>
             </TableRow>
           </TableHead>
@@ -67,8 +72,8 @@ export const RangeTable = () => {
                         color: "text.secondary",
                       }}
                     >
-                      不足分：{row.fillNames.join("／")}
-                      （月平均に応じて最安のもの）
+                      買い足し：{row.fillNames.join("／")}
+                      （月平均に応じて安いほう）
                     </Typography>
                   ) : null}
                 </TableCell>
@@ -95,9 +100,9 @@ export const RangeTable = () => {
         </Table>
       </TableContainer>
       <Typography sx={{ mt: 1, fontSize: 12.5, color: "text.secondary" }}>
-        結論と同じ評価で、プライム・追加トッピング・開始日の設定も反映しています。
-        各行は、その範囲の{SWITCH_SCAN_STEP_GB}
-        GB刻みのすべての点で最適だった買い方です。
+        02の結論と同じ計算で、プライム・追加トッピング・計算を始める日の設定も反映しています。
+        各行は、その範囲を{SWITCH_SCAN_STEP_GB}
+        GB刻みで調べたすべての点でいちばん安かった買い方です。
       </Typography>
     </Box>
   );

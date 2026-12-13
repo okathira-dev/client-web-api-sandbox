@@ -31,8 +31,8 @@ export const PrimeSettings = () => {
       </Typography>
       <Typography sx={{ fontSize: 12.5, color: "text.secondary", mb: 1.5 }}>
         「必要」では、単独加入（年{formatYen(PRIME_STANDALONE_ANNUAL_JPY)}
-        円）とプライム付きトッピングを含めた総額で比べます。プライム付きトッピングは
-        購入日から365日経過するまで再購入できないため、年1回のベースとしてだけ使います。
+        円）とプライム付きトッピングも含めた総額で比べます。プライム付きトッピングは
+        買った日から365日たつまで買い直せないため、年1回だけ買うものとして扱います。
       </Typography>
       <ToggleButtonGroup
         exclusive
@@ -75,8 +75,8 @@ export const PrimeSettings = () => {
       ) : null}
       <Typography sx={{ mt: 1.5, fontSize: 13, color: "text.secondary" }}>
         {required
-          ? "現在：プライムの年会費を含めた総額で最適化しています。"
-          : "現在：データ料金だけで最適化しています。"}
+          ? "いまは、プライムの年会費を含めた総額で比べています。"
+          : "いまは、データ料金だけで比べています。"}
       </Typography>
     </Box>
   );

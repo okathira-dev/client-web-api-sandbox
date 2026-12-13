@@ -3,6 +3,8 @@ import { formatF1, formatSigned, formatYen, roundForInput } from "./format";
 describe("表示の書式", () => {
   test("円は丸めて桁区切りにする", () => {
     expect(formatYen(12044.6)).toBe("12,045");
+    // 丸めて0になる負の値を「-0」と出さない。
+    expect(formatYen(-0.4)).toBe("0");
   });
 
   test("符号つきの差は、表示上ゼロなら ±0 にする", () => {

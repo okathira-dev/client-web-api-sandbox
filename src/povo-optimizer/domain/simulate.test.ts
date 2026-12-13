@@ -103,6 +103,38 @@ describe("シミュレーション", () => {
     expect(result.wasteGb).toBe(0);
   });
 
+  test("終わった後も使える分は、残りの容量と期間の割合の小さい方で価値を見積もる", () => {
+    // 10日で0.5GB使い、3GBのうち2.5GB（5/6）と30日のうち20日（2/3）が残る。
+    const result = simulate(evenProfile(0.05, 10), {
+      scheduled: [],
+      fill: g3d30,
+    });
+    expect(result.carryOverValue).toBeCloseTo((990 * 2) / 3, 6);
+    // 使い放題は容量を見ず、期間の割合だけで見積もる（2日間のうち1日が残る）。
+    const unl48 = rolling("unl48", Number.POSITIVE_INFINITY, 2, 600);
+    const half = simulate(profileOfDaily([1]), {
+      scheduled: [scheduledOf(unl48, 0, 2)],
+      fill: g3d30,
+    });
+    expect(half.carryOverValue).toBeCloseTo(300, 6);
+    // 終わりちょうどに期限が来るものは持ち越さない。
+    const expired = simulate(profileOfDaily([1]), {
+      scheduled: [scheduledOf(unl24, 0, 1)],
+      fill: g3d30,
+    });
+    expect(expired.carryOverValue).toBe(0);
+  });
+
+  test("使い切る時刻が日の変わり目と重なっても、余計に買わない", () => {
+    // 1日1/3GBで3GBは9日ちょうどで尽きる。浮動小数の誤差で残る端数のために買い足さない。
+    const result = simulate(evenProfile(1 / 3, 27), {
+      scheduled: [],
+      fill: rolling("3g90", 3, 90, 990),
+    });
+    expect(result.buys).toBe(3);
+    expect(result.shortageGb).toBe(0);
+  });
+
   test("補充トッピングがなければ不足量を返す", () => {
     const result = simulate(evenProfile(1, 10), { scheduled: [], fill: null });
     expect(result.shortageGb).toBeCloseTo(10, 9);

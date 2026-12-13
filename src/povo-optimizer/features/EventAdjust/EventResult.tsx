@@ -10,7 +10,7 @@ import {
   formatSigned,
   formatYen,
 } from "../../utils/format";
-import { describeMethod, verdictOf } from "./functions";
+import { verdictOf } from "./functions";
 
 type EventResultProps = {
   analysis: EventAnalysis;
@@ -36,10 +36,16 @@ export const EventResult = ({
   const eventNames = coveredEventNamesOf(analysis);
   const verdict =
     eventNames === null ? null : verdictOf(analysis, eventNames, horizonStart);
-  const idleMessage =
-    eventCount === 0
-      ? "イベントがないため通常ペースのままです。イベントを足すと、調整後の年間総量・実効の平均と、その1年間での最適な買い方をここで判定します。"
-      : "集計期間（開始日から365日間）に入るイベントがないため、通常ペースのままです。開始日とイベントの日付を確認してください。";
+  // イベントがないときは、集計のタイルや順位表を出さない（結論と同じ内容になるため）。
+  if (eventCount === 0) return null;
+  if (!verdict || !best) {
+    return (
+      <Typography sx={{ mt: 2, fontSize: 14.5 }}>
+        計算する1年間（計算を始める日から365日間）に入るイベントがありません。計算を始める日とイベントの日付を確認してください。
+      </Typography>
+    );
+  }
+  const tentative = analysis.comboSearchTruncated;
 
   return (
     <Box sx={{ mt: 2.5 }}>
@@ -47,86 +53,99 @@ export const EventResult = ({
         component="h3"
         sx={{ fontWeight: 900, fontSize: 15.5, mb: 1 }}
       >
-        イベントを反映した1年間（開始日から365日）
+        イベントを入れた1年間（計算を始める日から365日）
       </Typography>
       <StatGrid>
         <StatTile
-          label="調整後の年間総量"
+          label="この1年の使用量"
           value={formatF1(built.totalGb)}
           unit="GB"
         />
         <StatTile
-          label="実効の月平均"
+          label="月平均にすると"
           value={formatF2(monthlyOfAnnual(built.totalGb))}
           unit="GB/月"
         />
         <StatTile
-          label="実効の日平均"
+          label="1日平均"
           value={formatF2(built.totalGb / 365)}
           unit="GB/日"
         />
         <StatTile
-          label="通常ペースからの増減"
+          label="イベントなしとの差"
           value={formatSigned(built.deltaGb, formatF1)}
           unit="GB/年"
         />
       </StatGrid>
-      <Typography sx={{ mt: 1.5, fontSize: 14.5 }}>
-        {verdict ?? idleMessage}
+      <Typography sx={{ mt: 1.75, fontSize: 15, fontWeight: 700 }}>
+        {verdict.headline}
       </Typography>
-      {eventNames !== null && best ? (
-        <Box sx={{ mt: 1.5 }}>
-          <RankList>
-            {rows.map((row, i) => {
-              const cost = rowCost(row);
-              const note =
-                i === 0
-                  ? row.kind === "combo"
-                    ? "イベント込みの1年間での最安（突発専用プラン併用）"
-                    : "イベント込みの1年間での最安"
-                  : `最安より +${formatYen(cost - rowCost(best))} 円`;
-              if (row.kind === "combo") {
-                const c = row.combo;
-                return (
-                  <RankRow
-                    key="combo"
-                    position={i + 1}
-                    highlighted={i === 0}
-                    name={`${c.base.label} ＋ 突発専用プラン（自動判定）`}
-                    detail={`通常の買い方 ${formatYen(c.cost - c.dedicatedCost)}円 ＋ 専用 ${formatYen(c.dedicatedCost)}円・${c.methods.map((m) => describeMethod(m, horizonStart)).join("／")}`}
-                    price={`${formatYen(cost)} 円`}
-                    priceSub="専用プラン込みの実額"
-                    note={note}
-                  />
-                );
-              }
-              const e = row.evaluation;
+      {verdict.points.length > 0 ? (
+        <Box
+          component="ul"
+          sx={{
+            mt: 0.75,
+            mb: 0,
+            pl: 2.5,
+            fontSize: 14,
+            "& li": { mb: 0.5, overflowWrap: "anywhere" },
+          }}
+        >
+          {verdict.points.map((point) => (
+            <li key={point}>{point}</li>
+          ))}
+        </Box>
+      ) : null}
+      <Box sx={{ mt: 1.5 }}>
+        <RankList label="イベントを入れた1年の買い方の順位">
+          {rows.map((row, i) => {
+            const cost = rowCost(row);
+            const note =
+              i === 0
+                ? tentative
+                  ? "暫定の最安（調べきれなかった組み合わせがあります）"
+                  : "この1年の最安"
+                : `1位より ${formatYen(Math.round(cost) - Math.round(rowCost(best)))} 円高い`;
+            if (row.kind === "combo") {
+              const c = row.combo;
               return (
                 <RankRow
-                  key={e.key}
+                  key="combo"
                   position={i + 1}
                   highlighted={i === 0}
-                  name={e.label}
-                  detail={`購入 ${formatF1(e.buysPerYear)} 回・失効 ${formatF1(e.wasteGbPerYear)} GB（イベント込みの365日）`}
+                  name={`${c.base.label} ＋ イベント分は別に購入`}
+                  detail={`ふだんの分 ${formatYen(c.cost - c.dedicatedCost)}円 ＋ イベント分 ${formatYen(c.dedicatedCost)}円`}
                   price={`${formatYen(cost)} 円`}
-                  priceSub={
-                    row.normalCost === null
-                      ? ""
-                      : `通常ペースなら ${formatYen(row.normalCost)} 円`
-                  }
+                  priceSub="イベント分を含む"
                   note={note}
                 />
               );
-            })}
-          </RankList>
-        </Box>
-      ) : null}
+            }
+            const e = row.evaluation;
+            return (
+              <RankRow
+                key={e.key}
+                position={i + 1}
+                highlighted={i === 0}
+                name={e.label}
+                detail={`買う回数 ${formatF1(e.buysPerYear)} 回・期限切れ ${formatF1(e.wasteGbPerYear)} GB`}
+                price={`${formatYen(cost)} 円`}
+                priceSub={
+                  row.normalCost === null
+                    ? ""
+                    : `イベントなしなら ${formatYen(row.normalCost)} 円`
+                }
+                note={note}
+              />
+            );
+          })}
+        </RankList>
+      </Box>
       <Typography sx={{ mt: 1.5, fontSize: 12.5, color: "text.secondary" }}>
-        ここでの金額は、開始日から365日間を残量ゼロから回した実額です（購入は残量が尽きた時点で整数回、
-        有効期間は購入時から数え、サブスクは暦月の更新日に配信）。「通常ペースなら」は同じ買い方をイベントなしで
-        回した実額です。03〜06節の年コストは長く使い続けたときの1年あたりの平均なので、絶対額が少しずれることがあります。
-        跳ねた日・期間だけを使い放題や専用トッピングで逃がす併用案も自動で計算し、通常の買い方で吸収するより
-        安ければ同じ順位表に入れます。
+        ここでの金額は、計算を始める日から365日間に実際に払う額です（残りがなくなった時点で1回ずつ買い、有効期間は買った時刻から数え、
+        毎月自動で買うものは毎月の更新日に買うとして計算）。「イベントなしなら」は、同じ買い方をイベントなしで使った場合の額です。
+        結論とランキングの年平均は長く続けたときの1年あたりなので、ここでの額とは少しずれることがあります。
+        イベントの日だけ使い放題や別のトッピングを足す案も自動で計算し、安ければ同じ順位表に入れます。
       </Typography>
     </Box>
   );

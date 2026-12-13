@@ -1,5 +1,4 @@
-import { Box, Button, Divider, Stack, Typography } from "@mui/material";
-import { useId } from "react";
+import { Box, Button, Stack, Typography } from "@mui/material";
 
 import {
   useAddCustomTopping,
@@ -19,22 +18,12 @@ export const CustomToppings = () => {
   const toppings = useCustomToppings();
   const addTopping = useAddCustomTopping();
   const removeTopping = useRemoveCustomTopping();
-  const headingId = useId();
-
   return (
-    <Box sx={{ mt: 3 }}>
-      <Divider sx={{ mb: 2 }} />
-      <Typography
-        id={headingId}
-        component="h3"
-        sx={{ fontWeight: 700, fontSize: 14 }}
-      >
-        トッピングを追加（期間限定など）
-      </Typography>
+    <Box>
       <Typography sx={{ fontSize: 12.5, color: "text.secondary", mb: 1.5 }}>
-        カタログにないトッピングを、容量・期間の数え方・金額で足して計算に入れます。
-        期間は「購入時から◯日間」か「毎月（暦月で自動購入するサブスク型）」のどちらかで数えます。
-        使い放題型は容量を無制限にします（突発日の候補にもなります）。
+        一覧にないトッピング（期間限定など）を、容量・有効期間・金額を指定して比較に加えます。
+        有効期間は「買った日から◯日間」か「毎月自動で買う」のどちらかで数えます。
+        使い放題にすると容量は無制限として扱い、多く使う日の買い方の候補にもなります。
       </Typography>
       <Stack
         direction="row"
@@ -57,7 +46,7 @@ export const CustomToppings = () => {
       {toppings.length > 0 ? (
         <Stack
           component="ul"
-          aria-labelledby={headingId}
+          aria-label="追加したトッピング"
           spacing={1}
           sx={{ mt: 2, p: 0 }}
         >

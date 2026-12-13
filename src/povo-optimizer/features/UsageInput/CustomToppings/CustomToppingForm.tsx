@@ -8,7 +8,7 @@ import {
   ToggleButton,
   ToggleButtonGroup,
 } from "@mui/material";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   CUSTOM_CAPACITY_MAX_GB,
@@ -21,6 +21,7 @@ import {
 } from "../../../consts/model";
 import {
   type CustomToppingDraft,
+  type CustomToppingErrors,
   emptyCustomDraft,
   validateCustomTopping,
 } from "../../../domain/customToppings";
@@ -30,27 +31,45 @@ type CustomToppingFormProps = {
   onAdd: (topping: Omit<Topping, "id" | "origin">) => void;
 };
 
+const formatLimit = (value: number) => value.toLocaleString("ja-JP");
+
+const CAPACITY_HINT = `${CUSTOM_CAPACITY_MIN_GB}〜${formatLimit(CUSTOM_CAPACITY_MAX_GB)}GB（${CUSTOM_CAPACITY_STEP_GB}GB単位）`;
+const PRICE_HINT = `${formatLimit(CUSTOM_PRICE_MIN_JPY)}〜${formatLimit(CUSTOM_PRICE_MAX_JPY)}円の整数`;
+const DAYS_HINT = `${MIN_VALIDITY_DAYS}〜${MAX_VALIDITY_DAYS}日の整数`;
+
+/** 画面の並び順。送信時に最初の誤りへフォーカスを移すのに使う。 */
+const FIELD_ORDER = ["capacity", "price", "days"] as const;
+
 export const CustomToppingForm = ({ onAdd }: CustomToppingFormProps) => {
   const [draft, setDraft] = useState<CustomToppingDraft>(() =>
     emptyCustomDraft("draft"),
   );
   const [touched, setTouched] = useState(false);
+  const refs = {
+    capacity: useRef<HTMLInputElement>(null),
+    price: useRef<HTMLInputElement>(null),
+    days: useRef<HTMLInputElement>(null),
+  };
   const { topping, errors } = validateCustomTopping(draft);
   const update = (patch: Partial<CustomToppingDraft>) =>
     setDraft((current) => ({ ...current, ...patch }));
-  const showError = (key: keyof typeof errors) =>
-    touched && errors[key] !== undefined;
+  const errorOf = (key: keyof CustomToppingErrors) =>
+    touched ? errors[key] : undefined;
 
   return (
     <Box
       component="form"
       aria-label="追加するトッピング"
-      // 入力の可否は validateCustomTopping だけで判定する（ブラウザーの step 検証と食い違わないように）。
+      // 入力の可否は validateCustomTopping だけで判定し、誤りは各欄の下に出す。
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
         setTouched(true);
-        if (!topping) return;
+        if (!topping) {
+          const first = FIELD_ORDER.find((key) => errors[key] !== undefined);
+          if (first) refs[first].current?.focus();
+          return;
+        }
         const { id: _id, origin: _origin, ...rest } = topping;
         onAdd(rest);
         setDraft(emptyCustomDraft("draft"));
@@ -65,28 +84,28 @@ export const CustomToppingForm = ({ onAdd }: CustomToppingFormProps) => {
     >
       <TextField
         size="small"
-        label="名前"
+        label="名前（任意）"
         placeholder="例：12GB（365日間・期間限定）"
         value={draft.name}
         onChange={(event) => update({ name: event.target.value })}
       />
-      <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
+      <Box sx={{ display: "flex", gap: 1, alignItems: "flex-start" }}>
         <TextField
           size="small"
           label="容量"
-          type="number"
+          required={!draft.unlimited}
           disabled={draft.unlimited}
           value={draft.unlimited ? "" : draft.capacityText}
-          error={showError("capacity")}
-          helperText={showError("capacity") ? errors.capacity : undefined}
+          inputRef={refs.capacity}
+          error={errorOf("capacity") !== undefined}
+          helperText={
+            draft.unlimited
+              ? "使い放題（容量は無制限）"
+              : (errorOf("capacity") ?? CAPACITY_HINT)
+          }
           onChange={(event) => update({ capacityText: event.target.value })}
           slotProps={{
-            htmlInput: {
-              min: CUSTOM_CAPACITY_MIN_GB,
-              max: CUSTOM_CAPACITY_MAX_GB,
-              step: CUSTOM_CAPACITY_STEP_GB,
-              inputMode: "decimal",
-            },
+            htmlInput: { inputMode: "decimal" },
             input: {
               endAdornment: <InputAdornment position="end">GB</InputAdornment>,
             },
@@ -101,29 +120,27 @@ export const CustomToppingForm = ({ onAdd }: CustomToppingFormProps) => {
             />
           }
           label="使い放題"
+          sx={{ mt: 0.5 }}
         />
       </Box>
       <TextField
         size="small"
         label="金額（税込）"
-        type="number"
+        required
         value={draft.priceText}
-        error={showError("price")}
+        inputRef={refs.price}
+        error={errorOf("price") !== undefined}
         helperText={
-          showError("price")
-            ? errors.price
-            : draft.periodKind === "monthly"
+          errorOf("price") ??
+          `${PRICE_HINT}。${
+            draft.periodKind === "monthly"
               ? "1か月（1回の自動購入）あたり"
               : "1回の購入あたり"
+          }`
         }
         onChange={(event) => update({ priceText: event.target.value })}
         slotProps={{
-          htmlInput: {
-            min: CUSTOM_PRICE_MIN_JPY,
-            max: CUSTOM_PRICE_MAX_JPY,
-            step: 1,
-            inputMode: "numeric",
-          },
+          htmlInput: { inputMode: "numeric" },
           input: {
             endAdornment: <InputAdornment position="end">円</InputAdornment>,
           },
@@ -134,37 +151,29 @@ export const CustomToppingForm = ({ onAdd }: CustomToppingFormProps) => {
           exclusive
           size="small"
           color="primary"
-          aria-label="期間の数え方"
+          aria-label="有効期間の数え方"
           value={draft.periodKind}
           onChange={(_event, next: CustomToppingDraft["periodKind"] | null) => {
             if (next) update({ periodKind: next });
           }}
           sx={{ flexWrap: "wrap" }}
         >
-          <ToggleButton value="days">購入時から日数で数える</ToggleButton>
-          <ToggleButton value="monthly">毎月（暦月で自動購入）</ToggleButton>
+          <ToggleButton value="days">買った日から日数で数える</ToggleButton>
+          <ToggleButton value="monthly">毎月自動で買う</ToggleButton>
         </ToggleButtonGroup>
       </Box>
       {draft.periodKind === "days" ? (
         <TextField
           size="small"
           label="有効期間"
-          type="number"
+          required
           value={draft.daysText}
-          error={showError("days")}
-          helperText={
-            showError("days")
-              ? errors.days
-              : `${MIN_VALIDITY_DAYS}〜${MAX_VALIDITY_DAYS}日`
-          }
+          inputRef={refs.days}
+          error={errorOf("days") !== undefined}
+          helperText={errorOf("days") ?? DAYS_HINT}
           onChange={(event) => update({ daysText: event.target.value })}
           slotProps={{
-            htmlInput: {
-              min: MIN_VALIDITY_DAYS,
-              max: MAX_VALIDITY_DAYS,
-              step: 1,
-              inputMode: "numeric",
-            },
+            htmlInput: { inputMode: "numeric" },
             input: {
               endAdornment: (
                 <InputAdornment position="end">日間</InputAdornment>
@@ -176,11 +185,7 @@ export const CustomToppingForm = ({ onAdd }: CustomToppingFormProps) => {
         <Box />
       )}
       <Box sx={{ gridColumn: "1 / -1" }}>
-        <Button
-          type="submit"
-          variant="contained"
-          disabled={touched && !topping}
-        >
+        <Button type="submit" variant="contained">
           このトッピングを追加して計算する
         </Button>
       </Box>

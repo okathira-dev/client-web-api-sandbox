@@ -4,9 +4,9 @@ const twoDecimals = new Intl.NumberFormat("ja-JP", {
   maximumFractionDigits: 2,
 });
 
-/** 円単位に丸めて桁区切り。 */
+/** 円単位に丸めて桁区切り（-0 は 0 にする）。 */
 export const formatYen = (value: number): string =>
-  yenFormat.format(Math.round(value));
+  yenFormat.format(Math.round(value) || 0);
 
 /** 小数1桁まで。 */
 export const formatF1 = (value: number): string =>

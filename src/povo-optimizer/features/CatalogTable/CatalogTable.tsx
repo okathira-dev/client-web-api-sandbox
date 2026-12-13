@@ -36,13 +36,18 @@ export const CatalogTable = () => {
       >
         対象トッピング（{PRICE_AS_OF.replaceAll("-", "/")} 時点・税込）
       </Typography>
-      <TableContainer>
+      {/* 狭い画面では横にスクロールする。キーボードでもスクロールできるようフォーカスを受ける。 */}
+      <TableContainer
+        tabIndex={0}
+        role="region"
+        aria-label="計算に使うトッピングの表（横にスクロールできます）"
+      >
         <Table size="small" aria-label="計算に使うトッピング">
           <TableHead>
             <TableRow>
-              <TableCell>トッピング</TableCell>
+              <TableCell sx={{ minWidth: 160 }}>トッピング</TableCell>
               <TableCell align="right">容量</TableCell>
-              <TableCell>期間の数え方</TableCell>
+              <TableCell>有効期間</TableCell>
               <TableCell align="right">料金</TableCell>
               <TableCell align="right">1GB単価</TableCell>
             </TableRow>
@@ -76,7 +81,7 @@ export const CatalogTable = () => {
                     },
                   )}
                 </TableCell>
-                <TableCell>購入から365日間（再購入は365日経過後）</TableCell>
+                <TableCell>購入から365日間（次に買えるのは365日後）</TableCell>
                 <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
                   {formatYen(bundle.campaignPrice)} 円
                   <Typography
