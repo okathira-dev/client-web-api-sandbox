@@ -3,10 +3,7 @@
  */
 
 import { PRIME_STANDALONE_ANNUAL_JPY } from "../consts/catalog";
-import {
-  RANGE_TABLE_FROM_TENTHS,
-  RANGE_TABLE_TO_TENTHS,
-} from "../consts/model";
+import { AVG_MONTHLY_MIN_GB, SWITCH_SCAN_STEP_GB } from "../consts/model";
 import { dailyOf } from "./conversions";
 import { repeatSteady } from "./steady";
 import type { RollingTopping } from "./types";
@@ -23,15 +20,10 @@ export type RangeRow = {
   costTo: number;
 };
 
-/** 0.1GB 刻みで、買い方の系統が同じ範囲をまとめる。 */
+/** 最適の一覧（0.05GB 刻みの全点）を、買い方の系統が同じ範囲にまとめる。 */
 export const buildRangeTable = (grid: readonly GridPoint[]): RangeRow[] => {
   const rows: RangeRow[] = [];
   for (const point of grid) {
-    if (point.hundredths % 10 !== 0) continue;
-    const tenths = point.hundredths / 10;
-    if (tenths < RANGE_TABLE_FROM_TENTHS || tenths > RANGE_TABLE_TO_TENTHS) {
-      continue;
-    }
     const { winner } = point;
     const fillName =
       winner.kind !== "repeat" && winner.fillUsed && winner.fill
@@ -66,10 +58,17 @@ export type ChartSeries = {
   points: ChartPoint[];
 };
 
-/** グラフの横軸（月平均）の点。0.2GB 刻み（グリッドと同じ 0.01GB 単位の整数で持つ）。 */
+/** グラフの横軸（月平均）の点。最適の一覧と同じ 0.05GB 刻み（0.01GB 単位の整数で持つ）。 */
 export const chartHundredths = (maxGb: number): number[] => {
+  const step = Math.round(SWITCH_SCAN_STEP_GB * 100);
   const points: number[] = [];
-  for (let h = 20; h <= Math.round(maxGb * 100); h += 20) points.push(h);
+  for (
+    let h = Math.round(AVG_MONTHLY_MIN_GB * 100);
+    h <= Math.round(maxGb * 100);
+    h += step
+  ) {
+    points.push(h);
+  }
   return points;
 };
 

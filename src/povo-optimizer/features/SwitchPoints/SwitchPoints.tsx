@@ -55,7 +55,9 @@ const capacityText = (
         text:
           slack.slackGb >= 0
             ? `年1回のトッピングの容量 ${slack.capacityGb} GB に対して、年間使用量は ${formatF1(slack.usageGb)} GB。年間の総量が容量に収まる限り、使い方の偏りはほぼ吸収できます（期限が1年あるため、短期間に集中しても失効しません）。`
-            : `年間使用量 ${formatF1(slack.usageGb)} GB が容量 ${slack.capacityGb} GB を超えているため、不足分を補充しています。`,
+            : slack.repeat
+              ? `年間使用量 ${formatF1(slack.usageGb)} GB が容量 ${slack.capacityGb} GB を超えているため、使い切るたびに365日を待たずに買い直しています（年 ${formatF1(slack.usageGb / slack.capacityGb)} 回）。`
+              : `年間使用量 ${formatF1(slack.usageGb)} GB が容量 ${slack.capacityGb} GB を超えているため、不足分を補充しています。`,
       };
     case "perBucket":
       return {
@@ -69,8 +71,8 @@ const capacityText = (
         unit: "GB/月",
         text:
           slack.slackGb >= 0
-            ? `毎月の容量 ${slack.capacityGb} GB に対して、31日ある月の使用量は ${formatF2(slack.longMonthUsageGb)} GB。どの月も容量に収まるため補充は不要です。`
-            : `31日ある月の使用量 ${formatF2(slack.longMonthUsageGb)} GB が毎月の容量 ${slack.capacityGb} GB を超えるため、その分を補充しています。`,
+            ? `毎月の容量 ${slack.capacityGb} GB に対して、開始日から1年の配信で最も長い ${slack.longestDays}日間の使用量は ${formatF2(slack.longestUsageGb)} GB。どの回も容量に収まるため補充は不要です。`
+            : `開始日から1年の配信で最も長い ${slack.longestDays}日間の使用量 ${formatF2(slack.longestUsageGb)} GB が毎月の容量 ${slack.capacityGb} GB を超えるため、その回は不足分を補充します。配信の間隔は28〜31日で、29〜31日に始めた場合の初回は最大34日です。`,
       };
     case "unlimited":
       return {
@@ -132,20 +134,39 @@ export const SwitchPoints = () => {
         </Tile>
         <Tile
           title="追加購入の余裕"
-          value={headroom ? String(headroom.count) : "—"}
-          unit={headroom ? "回/年" : undefined}
+          value={
+            headroom
+              ? headroom.kind === "count"
+                ? String(headroom.count)
+                : formatYen(headroom.diff)
+              : "—"
+          }
+          unit={
+            headroom
+              ? headroom.kind === "count"
+                ? "回/年"
+                : "円/年まで"
+              : undefined
+          }
         >
           {headroom ? (
-            <>
-              使用が集中して購入が前倒しになり、最適の買い方で使うトッピング（単価{" "}
-              <b>{formatYen(headroom.unitPrice)}円</b>
-              ）を追加で買うことになっても、年 <b>{headroom.count}回</b>{" "}
-              までは次点より安いままです（次点との差は年{" "}
-              {formatYen(headroom.diff)}円）。
-              {winner.fillUsed
-                ? ""
-                : " 今は補充が起きていないため、この単価は不足したときに買うトッピングのものです。"}
-            </>
+            headroom.kind === "count" ? (
+              <>
+                使用が集中して購入が前倒しになり、最適の買い方で使うトッピング（単価{" "}
+                <b>{formatYen(headroom.unitPrice)}円</b>
+                ）を追加で買うことになっても、年 <b>{headroom.count}回</b>{" "}
+                までは次点より安いままです（次点との差は年{" "}
+                {formatYen(headroom.diff)}円）。
+              </>
+            ) : (
+              <>
+                今の使い方では
+                {winner.base?.period.kind === "monthly" ? "毎月" : "年1回"}
+                の容量に収まり、追加購入は起きません。使用が増えて不足分を買うことになっても、
+                その代金が年 <b>{formatYen(headroom.diff)}円</b>
+                （次点との差）に収まるうちは次点より安いままです。
+              </>
+            )
           ) : (
             "比較できる次点がありません。"
           )}

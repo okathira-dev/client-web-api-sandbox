@@ -11,6 +11,15 @@ import {
 import { useState } from "react";
 
 import {
+  CUSTOM_CAPACITY_MAX_GB,
+  CUSTOM_CAPACITY_MIN_GB,
+  CUSTOM_CAPACITY_STEP_GB,
+  CUSTOM_PRICE_MAX_JPY,
+  CUSTOM_PRICE_MIN_JPY,
+  MAX_VALIDITY_DAYS,
+  MIN_VALIDITY_DAYS,
+} from "../../../consts/model";
+import {
   type CustomToppingDraft,
   emptyCustomDraft,
   validateCustomTopping,
@@ -36,6 +45,8 @@ export const CustomToppingForm = ({ onAdd }: CustomToppingFormProps) => {
     <Box
       component="form"
       aria-label="追加するトッピング"
+      // 入力の可否は validateCustomTopping だけで判定する（ブラウザーの step 検証と食い違わないように）。
+      noValidate
       onSubmit={(event) => {
         event.preventDefault();
         setTouched(true);
@@ -70,7 +81,12 @@ export const CustomToppingForm = ({ onAdd }: CustomToppingFormProps) => {
           helperText={showError("capacity") ? errors.capacity : undefined}
           onChange={(event) => update({ capacityText: event.target.value })}
           slotProps={{
-            htmlInput: { min: 0, step: 0.1, inputMode: "decimal" },
+            htmlInput: {
+              min: CUSTOM_CAPACITY_MIN_GB,
+              max: CUSTOM_CAPACITY_MAX_GB,
+              step: CUSTOM_CAPACITY_STEP_GB,
+              inputMode: "decimal",
+            },
             input: {
               endAdornment: <InputAdornment position="end">GB</InputAdornment>,
             },
@@ -102,7 +118,12 @@ export const CustomToppingForm = ({ onAdd }: CustomToppingFormProps) => {
         }
         onChange={(event) => update({ priceText: event.target.value })}
         slotProps={{
-          htmlInput: { min: 0, step: 1, inputMode: "numeric" },
+          htmlInput: {
+            min: CUSTOM_PRICE_MIN_JPY,
+            max: CUSTOM_PRICE_MAX_JPY,
+            step: 1,
+            inputMode: "numeric",
+          },
           input: {
             endAdornment: <InputAdornment position="end">円</InputAdornment>,
           },
@@ -131,10 +152,19 @@ export const CustomToppingForm = ({ onAdd }: CustomToppingFormProps) => {
           type="number"
           value={draft.daysText}
           error={showError("days")}
-          helperText={showError("days") ? errors.days : undefined}
+          helperText={
+            showError("days")
+              ? errors.days
+              : `${MIN_VALIDITY_DAYS}〜${MAX_VALIDITY_DAYS}日`
+          }
           onChange={(event) => update({ daysText: event.target.value })}
           slotProps={{
-            htmlInput: { min: 1, max: 365, step: 1, inputMode: "numeric" },
+            htmlInput: {
+              min: MIN_VALIDITY_DAYS,
+              max: MAX_VALIDITY_DAYS,
+              step: 1,
+              inputMode: "numeric",
+            },
             input: {
               endAdornment: (
                 <InputAdornment position="end">日間</InputAdornment>

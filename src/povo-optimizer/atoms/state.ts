@@ -20,7 +20,11 @@ import {
   DEFAULT_AVG_MONTHLY_GB,
 } from "../consts/model";
 import { analyzeEvents } from "../domain/eventAnalysis";
-import type { UsageEvent } from "../domain/events";
+import {
+  clampEventDays,
+  clampEventTotalGb,
+  type UsageEvent,
+} from "../domain/events";
 import {
   buildRangeTable,
   chartHundredths,
@@ -81,13 +85,22 @@ const removeCustomToppingAtom = atom(null, (_get, set, id: string) => {
   set(customToppingsAtom, (list) => list.filter((t) => t.id !== id));
 });
 
+/** 期間合計と日数を入力の範囲に収める。 */
+const sanitizeEvent = <T extends Pick<UsageEvent, "days" | "totalGb">>(
+  event: T,
+): T => ({
+  ...event,
+  days: clampEventDays(event.days),
+  totalGb: clampEventTotalGb(event.totalGb),
+});
+
 const addEventAtom = atom(
   null,
   (get, set, event: Omit<UsageEvent, "id" | "start">) => {
     const id = set(nextIdAtom, "ev");
     set(eventsAtom, (list) => [
       ...list,
-      { ...event, id, start: get(horizonStartAtom) },
+      sanitizeEvent({ ...event, id, start: get(horizonStartAtom) }),
     ]);
   },
 );
@@ -100,7 +113,9 @@ const updateEventAtom = atom(
     update: { id: string; patch: Partial<Omit<UsageEvent, "id">> },
   ) => {
     set(eventsAtom, (list) =>
-      list.map((e) => (e.id === update.id ? { ...e, ...update.patch } : e)),
+      list.map((e) =>
+        e.id === update.id ? sanitizeEvent({ ...e, ...update.patch }) : e,
+      ),
     );
   },
 );
@@ -192,7 +207,7 @@ const toleranceAtom = atom((get) => {
       winner,
     ),
     headroom: headroomOf(winner, get(steadyResultsAtom)[1] ?? null),
-    capacity: capacitySlackOf(winner, avg),
+    capacity: capacitySlackOf(winner, avg, get(horizonStartAtom)),
   };
 });
 

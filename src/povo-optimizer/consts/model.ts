@@ -21,15 +21,20 @@ export const SUBSCRIPTION_DELIVERIES_PER_YEAR = 12;
  */
 export const SUBSCRIPTION_STEADY_YEARS = 4;
 
-/** 有効日数を指定するトッピングの日数の範囲。 */
+/**
+ * 追加トッピングの入力範囲。
+ * 有効日数の上限を365日にするのは、年1回のベースより後まで残る補充を閉形式で扱わないため。
+ */
 export const MIN_VALIDITY_DAYS = 1;
 export const MAX_VALIDITY_DAYS = 365;
+export const CUSTOM_CAPACITY_MIN_GB = 0.01;
+export const CUSTOM_CAPACITY_MAX_GB = 100_000;
+export const CUSTOM_CAPACITY_STEP_GB = 0.01;
+export const CUSTOM_PRICE_MIN_JPY = 1;
+export const CUSTOM_PRICE_MAX_JPY = 10_000_000;
 
 /** 残量の比較に使う誤差。 */
 export const CAPACITY_EPSILON_GB = 1e-9;
-
-/** 1日に購入する本数の上限（無限ループ防止）。 */
-export const MAX_FILL_PURCHASES_PER_DAY = 10_000;
 
 export const DEFAULT_AVG_MONTHLY_GB = 2.78;
 export const AVG_MONTHLY_MIN_GB = 0.1;
@@ -40,20 +45,21 @@ export const AVG_SLIDER_MAX_GB = 60;
 export const SWITCH_SCAN_STEP_GB = 0.05;
 export const SWITCH_BISECT_ITERATIONS = 10;
 
-/** レンジ表の範囲と刻み（0.1GB単位の整数で持つ）。 */
-export const RANGE_TABLE_FROM_TENTHS = 3;
-export const RANGE_TABLE_TO_TENTHS = 1200;
-
 /** 突発利用イベントの日数の範囲と、クイック追加の日数。 */
 export const EVENT_MIN_DAYS = 1;
 export const EVENT_MAX_DAYS = 365;
 export const EVENT_QUICK_ADD_DAYS = [1, 3, 7, 30] as const;
+/** イベント1件の期間合計の上限（GB）。 */
+export const EVENT_MAX_TOTAL_GB = 100_000;
 
 /** 結果の表示件数。 */
 export const RANKING_LIMIT = 8;
 export const EVENT_RANKING_LIMIT = 6;
-/** 突発専用プランの併用案を計算する元の買い方の数（365日の実額で上位から）。 */
-export const SPIKE_COMBO_BASE_COUNT = 3;
+/**
+ * 突発専用プランの併用案を探すときに、期間ごとにシミュレーションを進める回数の上限（1回の判定あたり）。
+ * 通常はこの範囲で全組み合わせを調べ終わる。超えたときは、それまでに見つけた最安を使う。
+ */
+export const COMBO_SEARCH_NODE_BUDGET = 60_000;
 
 /** グラフの横軸の上限（月平均）と、単独繰り返しの線を描くカタログのトッピング。 */
 export const CHART_MAX_AVG_GB = 40;

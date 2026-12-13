@@ -3,7 +3,13 @@
  * 反映するのは集計期間（開始日から365日間）に入る日だけで、はみ出す分は切り捨てる。
  */
 
-import { DAYS_PER_MONTH, HORIZON_DAYS } from "../consts/model";
+import {
+  DAYS_PER_MONTH,
+  EVENT_MAX_DAYS,
+  EVENT_MAX_TOTAL_GB,
+  EVENT_MIN_DAYS,
+  HORIZON_DAYS,
+} from "../consts/model";
 import { diffDaysIso } from "../utils/date";
 import { annualOf, dailyOf } from "./conversions";
 
@@ -27,8 +33,20 @@ export type EventCoverage = {
   coveredDays: number;
 };
 
+/** 期間合計を入力の範囲（0〜上限）に収める。数値でなければ0。 */
+export const clampEventTotalGb = (totalGb: number): number =>
+  Number.isFinite(totalGb)
+    ? Math.min(Math.max(totalGb, 0), EVENT_MAX_TOTAL_GB)
+    : 0;
+
+/** 日数を入力の範囲の整数に収める。 */
+export const clampEventDays = (days: number): number =>
+  Number.isFinite(days)
+    ? Math.min(Math.max(Math.round(days), EVENT_MIN_DAYS), EVENT_MAX_DAYS)
+    : EVENT_MIN_DAYS;
+
 export const perDayOf = (event: Pick<UsageEvent, "totalGb" | "days">) =>
-  event.totalGb / Math.max(event.days, 1);
+  clampEventTotalGb(event.totalGb) / clampEventDays(event.days);
 
 export const monthlyEquivalentOf = (
   event: Pick<UsageEvent, "totalGb" | "days">,
@@ -43,7 +61,7 @@ export const coverageOf = (
   if (offset === null)
     return { fromIndex: null, toIndex: null, coveredDays: 0 };
   const from = Math.max(0, offset);
-  const to = Math.min(horizonDays - 1, offset + event.days - 1);
+  const to = Math.min(horizonDays - 1, offset + clampEventDays(event.days) - 1);
   if (to < from) return { fromIndex: null, toIndex: null, coveredDays: 0 };
   return { fromIndex: from, toIndex: to, coveredDays: to - from + 1 };
 };

@@ -3,7 +3,14 @@
  * 入力途中の文字列も保持し、検証に通ったものだけを計算に渡す。
  */
 
-import { MAX_VALIDITY_DAYS, MIN_VALIDITY_DAYS } from "../consts/model";
+import {
+  CUSTOM_CAPACITY_MAX_GB,
+  CUSTOM_CAPACITY_MIN_GB,
+  CUSTOM_PRICE_MAX_JPY,
+  CUSTOM_PRICE_MIN_JPY,
+  MAX_VALIDITY_DAYS,
+  MIN_VALIDITY_DAYS,
+} from "../consts/model";
 import type { Topping } from "./types";
 
 export type CustomToppingDraft = {
@@ -20,11 +27,18 @@ export type CustomToppingErrors = Partial<
   Record<"capacity" | "days" | "price", string>
 >;
 
-const parsePositive = (text: string): number | null => {
+/** min〜max の数値なら返す。空欄・数値でない・範囲外は null。 */
+const parseInRange = (
+  text: string,
+  min: number,
+  max: number,
+): number | null => {
   if (text.trim() === "") return null;
   const value = Number(text);
-  return Number.isFinite(value) && value > 0 ? value : null;
+  return Number.isFinite(value) && value >= min && value <= max ? value : null;
 };
+
+const formatLimit = (value: number) => value.toLocaleString("ja-JP");
 
 export const validateCustomTopping = (
   draft: CustomToppingDraft,
@@ -32,8 +46,14 @@ export const validateCustomTopping = (
   const errors: CustomToppingErrors = {};
   const capacity = draft.unlimited
     ? Number.POSITIVE_INFINITY
-    : parsePositive(draft.capacityText);
-  if (capacity === null) errors.capacity = "0より大きいGBを入力してください";
+    : parseInRange(
+        draft.capacityText,
+        CUSTOM_CAPACITY_MIN_GB,
+        CUSTOM_CAPACITY_MAX_GB,
+      );
+  if (capacity === null) {
+    errors.capacity = `${CUSTOM_CAPACITY_MIN_GB}〜${formatLimit(CUSTOM_CAPACITY_MAX_GB)}GBで入力してください`;
+  }
 
   let days: number | null = null;
   if (draft.periodKind === "days") {
@@ -49,8 +69,14 @@ export const validateCustomTopping = (
     }
   }
 
-  const price = parsePositive(draft.priceText);
-  if (price === null) errors.price = "0より大きい金額を入力してください";
+  const price = parseInRange(
+    draft.priceText,
+    CUSTOM_PRICE_MIN_JPY,
+    CUSTOM_PRICE_MAX_JPY,
+  );
+  if (price === null) {
+    errors.price = `${formatLimit(CUSTOM_PRICE_MIN_JPY)}〜${formatLimit(CUSTOM_PRICE_MAX_JPY)}円で入力してください`;
+  }
 
   if (capacity === null || price === null) return { topping: null, errors };
   if (draft.periodKind === "days" && days === null) {

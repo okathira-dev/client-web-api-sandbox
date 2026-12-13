@@ -76,7 +76,10 @@ export type Evaluation = {
   familyLabel: string;
   /** 定期的に買うベース（年1回・毎月）。単独繰り返しでは null。 */
   base: Topping | null;
-  /** 残量不足のたびに買うトッピング。実際に買わない場合も補充先として持つ。 */
+  /**
+   * 残量が尽きるたびに買うトッピング。単独繰り返しではそのトッピング自身。
+   * ベースのある買い方で補充が一度も起きないときは null（補充の種類は決まっていない）。
+   */
   fill: RollingTopping | null;
   /** 補充が一度も発生しないなら false。 */
   fillUsed: boolean;
@@ -90,8 +93,8 @@ export type Evaluation = {
   boughtGbPerYear: number;
   /** 使い放題を除いた失効量（GB）。 */
   wasteGbPerYear: number;
-  /** 使用が増えたときに追加で買うトッピングの単価。 */
-  unitPrice: number;
+  /** 使用が増えたときに追加で買うトッピングの単価。補充が起きていない買い方では null。 */
+  unitPrice: number | null;
   /** 生成順。最後のタイブレークに使う。 */
   order: number;
 };

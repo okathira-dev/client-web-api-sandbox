@@ -1,8 +1,8 @@
+import { AVG_MONTHLY_MAX_GB, CHART_MAX_AVG_GB } from "../consts/model";
 import { contextOf } from "./__fixtures__/context";
 import { analyzeEvents } from "./eventAnalysis";
-import { buildEventDaily } from "./events";
-import { buildRangeTable } from "./rangeTable";
-import { evenDaily } from "./simulate";
+import { buildRangeTable, chartHundredths, envelopeSeries } from "./rangeTable";
+import { evenProfile, simulate } from "./simulate";
 import {
   compareEvaluations,
   createSteadyEvaluator,
@@ -29,11 +29,12 @@ const custom = (
 describe("プライム", () => {
   test("プライム付きトッピングは集計期間に1回だけ買い、補充に使わない", () => {
     const ctx = contextOf({ primeRequired: true });
-    const daily = buildEventDaily(15, [], ctx.horizonStart).daily;
-    for (const evaluation of evaluateLiteral(daily, ctx)) {
-      const bundleBuys = evaluation.sim.purchases.filter((p) =>
-        p.toppingId.endsWith("p"),
-      );
+    const profile = evenProfile(15 / 30, 365);
+    for (const evaluation of evaluateLiteral(profile, ctx)) {
+      const { purchases } = simulate(profile, evaluation.policy, {
+        record: true,
+      });
+      const bundleBuys = purchases.filter((p) => p.toppingId.endsWith("p"));
       if (evaluation.kind === "primeBundle") {
         expect(bundleBuys).toHaveLength(1);
         expect(bundleBuys[0]?.role).toBe("scheduled");
@@ -81,7 +82,7 @@ describe("順位の一意性とセクション間の一致", () => {
   );
 
   test.each([false, true])(
-    "結論・一覧・レンジ表・切り替わりの目安が同じ評価を使う（プライム=%s）",
+    "結論・一覧・レンジ表・グラフ・切り替わりの目安が同じ評価を使う（プライム=%s）",
     (primeRequired) => {
       const evaluate = createSteadyEvaluator(contextOf({ primeRequired }));
       const grid = buildWinnerGrid(evaluate);
@@ -90,13 +91,21 @@ describe("順位の一意性とセクション間の一致", () => {
         const full = evaluate(point.avg)[0];
         expect(full?.key).toBe(point.winner.key);
         expect(full?.annualCost).toBe(point.winner.annualCost);
-        if (point.avg >= 0.3 && point.avg <= 120) {
-          const row = rows.find(
-            (r) => r.fromGb <= point.avg + 1e-9 && point.avg <= r.toGb + 1e-9,
-          );
-          expect(row?.familyKey).toBe(point.winner.familyKey);
-        }
       }
+      // レンジ表とグラフは0.05GB刻みの全点をそのまま使う。
+      for (const point of grid) {
+        const row = rows.find(
+          (r) => r.fromGb <= point.avg + 1e-9 && point.avg <= r.toGb + 1e-9,
+        );
+        expect(row?.familyKey).toBe(point.winner.familyKey);
+      }
+      expect(rows[rows.length - 1]?.toGb).toBe(AVG_MONTHLY_MAX_GB);
+      const envelope = envelopeSeries(grid, chartHundredths(CHART_MAX_AVG_GB));
+      const chartPoints = grid.filter((p) => p.avg <= CHART_MAX_AVG_GB);
+      expect(envelope.points).toHaveLength(chartPoints.length);
+      envelope.points.forEach((p, i) => {
+        expect(p.cost).toBe(chartPoints[i]?.winner.annualCost);
+      });
       const winner = evaluate(2.78)[0];
       if (!winner) throw new Error("no winner");
       const { upper } = findSwitchPoints(evaluate, grid, 2.78, winner);
@@ -122,14 +131,15 @@ describe("追加トッピング", () => {
     expect(keys).toContain("base:lim12");
   });
 
-  test("暦月で数えるトッピングはサブスクとして扱う", () => {
+  test("暦月で数えるトッピングはサブスクとして扱い、365日あたりに直す", () => {
     const monthly = custom("m3", 3, { kind: "monthly" }, 800);
     const [winner] = createSteadyEvaluator(
       contextOf({ extraToppings: [monthly] }),
     )(2);
     expect(winner?.key).toBe("sub:m3");
-    expect(Math.round(winner?.annualCost ?? 0)).toBe(9600);
-    expect(winner?.buysPerYear).toBe(12);
+    // 2026-12-01 から48回の配信は1,461日。365日あたり 48 × 800 ÷ (1461 ÷ 365) 円。
+    expect(winner?.annualCost).toBeCloseTo((48 * 800 * 365) / 1461, 6);
+    expect(winner?.buysPerYear).toBeCloseTo((48 * 365) / 1461, 9);
   });
 
   test("日数指定の使い放題は突発日の候補になり、有効期間内は1本でまかなう", () => {
@@ -158,9 +168,9 @@ describe("追加トッピング", () => {
     );
     const method = analysis.combo?.methods[0];
     expect(method?.kind).toBe("unlimited");
-    if (method && method.kind !== "absorb") {
+    if (method?.kind === "unlimited") {
       expect(method.topping.id).toBe("unl7");
-      expect(method.purchaseDays).toHaveLength(1);
+      expect(method.count).toBe(1);
     }
   });
 });
@@ -186,10 +196,10 @@ describe("突発専用プラン", () => {
     );
     const method = analysis.combo?.methods[0];
     expect(method?.kind).toBe("bucket");
-    if (method && method.kind === "bucket") {
-      expect(new Set(method.purchaseDays).size).toBe(
-        method.purchaseDays.length,
-      );
+    if (method?.kind === "bucket") {
+      const days = method.purchases.map((p) => p.day);
+      expect(new Set(days).size).toBe(days.length);
+      expect(days.length).toBeGreaterThan(1);
     }
     // 全部を初日に置くプロトタイプ（18,760円）より安い。
     expect(
@@ -199,12 +209,13 @@ describe("突発専用プラン", () => {
 
   test("通常ペースの集計期間では、年間ベースは1回だけ買う", () => {
     const ctx = contextOf();
-    const literal = evaluateLiteral(evenDaily(10 / 30, 365), ctx);
-    for (const evaluation of literal) {
+    const profile = evenProfile(10 / 30, 365);
+    for (const evaluation of evaluateLiteral(profile, ctx)) {
       if (evaluation.kind !== "annualBase") continue;
-      expect(
-        evaluation.sim.purchases.filter((p) => p.role === "scheduled"),
-      ).toHaveLength(1);
+      const { purchases } = simulate(profile, evaluation.policy, {
+        record: true,
+      });
+      expect(purchases.filter((p) => p.role === "scheduled")).toHaveLength(1);
     }
   });
 });

@@ -79,9 +79,18 @@ describe("受け入れテスト", () => {
       expect(yen(analysis.normalWinner?.annualCost ?? 0)).toBe(22770);
     });
 
-    test("AT-6：1日に1GBなら通常の買い方で吸収でき、併用案は出ない", () => {
+    test("AT-6：1日に1GBなら通常の買い方で吸収でき、併用案は勝たない", () => {
+      // 併用案はすべての買い方を元に探すので、高い買い方を元にした併用案は見つかることがある。
+      // 最安は通常時の最適のまま。
       const analysis = analyzeEvents(2.78, [eventOf(1, 1)], ctx, steadyWinner);
-      expect(analysis.combo).toBeNull();
+      const best = analysis.best;
+      expect(best?.kind).toBe("strategy");
+      if (best?.kind === "strategy") {
+        expect(best.evaluation.key).toBe(analysis.normalWinner?.key);
+      }
+      if (analysis.combo && best) {
+        expect(yen(analysis.combo.cost)).toBeGreaterThan(yen(rowCost(best)));
+      }
     });
 
     test("AT-7：30日で20GBなら60GB（365日間）が最安で、併用案は勝たない", () => {

@@ -6,12 +6,13 @@
  * - annualBase：有効期間365日のトッピングを年1回（365日ごと）に買い、不足分を補充トッピングで賄う。
  * - primeBundle：プライム付き年間トッピングを年1回（再購入は365日経過後のみ）買い、不足分を補充。
  * - subscription：サブスク（暦月で自動購入）を続け、不足分を補充。
- * 補充トッピングは全候補を評価して最安の1つを残す。
+ * 補充トッピングは全候補を評価して最安の1つを残す。補充が一度も起きない買い方は補充トッピングを持たない。
  * プライムが必要なとき、プライム付きトッピング以外の戦略には単独加入の年会費を足す。
  */
 
 import { PRIME_STANDALONE_ANNUAL_JPY } from "../consts/catalog";
 import {
+  CAPACITY_EPSILON_GB,
   DAYS_PER_YEAR,
   SUBSCRIPTION_DELIVERIES_PER_YEAR,
   SUBSCRIPTION_STEADY_YEARS,
@@ -22,12 +23,13 @@ import {
 } from "./calendar";
 import { dailyOf } from "./conversions";
 import {
-  evenDaily,
+  evenProfile,
   type ScheduledPurchase,
   type SimPolicy,
   type SimResult,
   scheduledOf,
-  simulateDaily,
+  simulate,
+  type UsageProfile,
 } from "./simulate";
 import {
   annualBaseSteady,
@@ -130,21 +132,35 @@ export const buildStrategyGroups = (ctx: PlanContext): StrategyGroup[] => {
   return groups;
 };
 
+/** 順位を決める値。買い方の評価と突発専用プランの併用案で共通に使う。 */
+export type RankKey = {
+  cost: number;
+  buys: number;
+  boughtGb: number;
+  order: number;
+};
+
 /**
- * 順位：年コスト（円単位に丸めて同額なら同額）→ 購入回数が少ない → 購入量が多い → 生成順。
+ * 順位：コスト（円単位に丸めて同額なら同額）→ 購入回数が少ない → 購入量が多い → 生成順。
  * 最後のキーまで使うので、最適は常に1つに決まる。
  */
-export const compareEvaluations = (a: Evaluation, b: Evaluation): number => {
-  const costDiff = Math.round(a.annualCost) - Math.round(b.annualCost);
+export const compareRankKeys = (a: RankKey, b: RankKey): number => {
+  const costDiff = Math.round(a.cost) - Math.round(b.cost);
   if (costDiff !== 0) return costDiff;
-  if (Math.abs(a.buysPerYear - b.buysPerYear) > 1e-6) {
-    return a.buysPerYear - b.buysPerYear;
-  }
-  if (Math.abs(a.boughtGbPerYear - b.boughtGbPerYear) > 1e-6) {
-    return b.boughtGbPerYear - a.boughtGbPerYear;
-  }
+  if (Math.abs(a.buys - b.buys) > 1e-6) return a.buys - b.buys;
+  if (Math.abs(a.boughtGb - b.boughtGb) > 1e-6) return b.boughtGb - a.boughtGb;
   return a.order - b.order;
 };
+
+export const rankKeyOf = (evaluation: Evaluation): RankKey => ({
+  cost: evaluation.annualCost,
+  buys: evaluation.buysPerYear,
+  boughtGb: evaluation.boughtGbPerYear,
+  order: evaluation.order,
+});
+
+export const compareEvaluations = (a: Evaluation, b: Evaluation): number =>
+  compareRankKeys(rankKeyOf(a), rankKeyOf(b));
 
 const primeCostOf = (group: StrategyGroup, ctx: PlanContext): number =>
   ctx.prime.required && group.kind !== "primeBundle"
@@ -198,10 +214,10 @@ const makeEvaluation = (
   ctx: PlanContext,
 ): Evaluation => {
   const isRepeat = group.kind === "repeat";
-  const effectiveFill = isRepeat ? group.topping : fill;
   const fillUsed = isRepeat || metrics.fillBuys > 1e-9;
   const base = baseOfGroup(group);
   const primeCost = primeCostOf(group, ctx);
+  // 補充が起きないなら、どの補充トッピングでも結果は同じなので持たない。
   const usedFill = !isRepeat && fillUsed ? fill : null;
   return {
     key: usedFill ? `${group.groupKey}+${usedFill.id}` : group.groupKey,
@@ -211,7 +227,7 @@ const makeEvaluation = (
     label: labelOf(group, usedFill !== null, usedFill?.name ?? null, ctx),
     familyLabel: labelOf(group, usedFill !== null, null, ctx),
     base,
-    fill: effectiveFill,
+    fill: isRepeat ? group.topping : usedFill,
     fillUsed,
     prime:
       group.kind === "primeBundle"
@@ -225,7 +241,7 @@ const makeEvaluation = (
     fillBuysPerYear: metrics.fillBuys,
     boughtGbPerYear: metrics.boughtGb,
     wasteGbPerYear: metrics.wasteGb,
-    unitPrice: effectiveFill?.price ?? base?.price ?? 0,
+    unitPrice: isRepeat ? group.topping.price : (usedFill?.price ?? null),
     order: group.index * 1000 + fillIndex,
   };
 };
@@ -233,6 +249,7 @@ const makeEvaluation = (
 const pickBetter = (current: Evaluation | null, next: Evaluation) =>
   !current || compareEvaluations(next, current) < 0 ? next : current;
 
+/** シミュレーションの合計を、years 年（365日単位）あたりに直す。 */
 const metricsOfSim = (sim: SimResult, years: number): SteadyMetrics => ({
   cost: sim.cost / years,
   buys: sim.buys / years,
@@ -310,8 +327,9 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
 
     const { deliveries, endDay } = subscription;
     if (deliveries.length > 0 && endDay > 0) {
-      const years = SUBSCRIPTION_STEADY_YEARS;
-      let daily: number[] | null = null;
+      // 暦の4年（1,461〜1,462日）を、ほかの買い方と同じ365日あたりに直す。
+      const years = endDay / DAYS_PER_YEAR;
+      let profile: UsageProfile | null = null;
       for (const group of groups) {
         if (group.kind !== "subscription") continue;
         const scheduled = deliveries.map((d) =>
@@ -336,8 +354,8 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
           if (bar && Math.round(lowerBound) > Math.round(bar.annualCost)) {
             continue;
           }
-          daily ??= evenDaily(dailyGb, endDay);
-          const sim = simulateDaily(daily, { scheduled, fill });
+          profile ??= evenProfile(dailyGb, endDay);
+          const sim = simulate(profile, { scheduled, fill });
           groupBest = pickBetter(
             groupBest,
             makeEvaluation(group, fill, i, metricsOfSim(sim, years), ctx),
@@ -387,15 +405,17 @@ export const literalPolicyOf = (
   }
 };
 
+/** 使用量を賄えない（補充トッピングがない）結果は null。 */
 const literalEvaluationOf = (
   group: StrategyGroup,
   fill: RollingTopping | null,
   fillIndex: number,
-  daily: readonly number[],
+  profile: UsageProfile,
   ctx: PlanContext,
-): LiteralEvaluation => {
-  const policy = literalPolicyOf(group, fill, ctx, daily.length);
-  const sim = simulateDaily(daily, policy);
+): LiteralEvaluation | null => {
+  const policy = literalPolicyOf(group, fill, ctx, profile.days);
+  const sim = simulate(profile, policy);
+  if (sim.shortageGb > CAPACITY_EPSILON_GB) return null;
   return {
     ...makeEvaluation(group, fill, fillIndex, metricsOfSim(sim, 1), ctx),
     policy,
@@ -403,58 +423,77 @@ const literalEvaluationOf = (
   };
 };
 
+const pickBetterLiteral = (
+  current: LiteralEvaluation | null,
+  next: LiteralEvaluation | null,
+): LiteralEvaluation | null =>
+  next && (!current || compareEvaluations(next, current) < 0) ? next : current;
+
+/** 系統の中で最安の補充トッピングを選んだ実額。 */
+export const bestLiteralOfGroup = (
+  group: StrategyGroup,
+  profile: UsageProfile,
+  ctx: PlanContext,
+): LiteralEvaluation | null => {
+  if (group.kind === "repeat") {
+    return literalEvaluationOf(group, null, 0, profile, ctx);
+  }
+  let best: LiteralEvaluation | null = null;
+  for (let i = 0; i < group.fills.length; i++) {
+    const evaluation = literalEvaluationOf(
+      group,
+      group.fills[i] as RollingTopping,
+      i,
+      profile,
+      ctx,
+    );
+    best = pickBetterLiteral(best, evaluation);
+    // 補充が起きなければ、どの補充トッピングでも結果は同じ。
+    if (evaluation && evaluation.sim.fillBuys === 0) break;
+  }
+  return best;
+};
+
 /**
- * 集計期間を残量ゼロから日次でそのまま回した実額（購入は整数回）。
+ * 集計期間を残量ゼロから回した実額（購入は整数回）。系統ごとに最安の補充を残す。
  * プライム単独の年会費は1年分を足す。
  */
 export const evaluateLiteral = (
-  daily: readonly number[],
+  profile: UsageProfile,
   ctx: PlanContext,
   groups: readonly StrategyGroup[] = buildStrategyGroups(ctx),
 ): LiteralEvaluation[] => {
   const results: LiteralEvaluation[] = [];
   for (const group of groups) {
-    if (group.kind === "repeat") {
-      results.push(literalEvaluationOf(group, null, 0, daily, ctx));
-      continue;
-    }
-    let groupBest: LiteralEvaluation | null = null;
-    for (let i = 0; i < group.fills.length; i++) {
-      const evaluation = literalEvaluationOf(
-        group,
-        group.fills[i] as RollingTopping,
-        i,
-        daily,
-        ctx,
-      );
-      if (!groupBest || compareEvaluations(evaluation, groupBest) < 0) {
-        groupBest = evaluation;
-      }
-      if (evaluation.sim.fillBuys === 0) break;
-    }
-    if (!groupBest) continue;
-    if (group.kind === "annualBase" && !groupBest.fillUsed) continue;
-    results.push(groupBest);
+    const best = bestLiteralOfGroup(group, profile, ctx);
+    if (!best) continue;
+    // 補充が起きない年間ベースは、同じトッピングの単独繰り返しと同一なので除く。
+    if (group.kind === "annualBase" && !best.fillUsed) continue;
+    results.push(best);
   }
   return results.sort(compareEvaluations);
 };
 
-/** 定常値で選んだ買い方（不足分のトッピングも同じ）を、集計期間でそのまま回した実額。 */
+/**
+ * 選んだ買い方を、別の使用量でそのまま回した実額。
+ * 補充トッピングを使う買い方は同じ補充のまま回す。補充を使わない買い方は補充の種類が決まっていないので、
+ * その使用量で最安の補充を選ぶ。
+ */
 export const literalOfEvaluation = (
   evaluation: Evaluation,
-  daily: readonly number[],
+  profile: UsageProfile,
   ctx: PlanContext,
   groups: readonly StrategyGroup[] = buildStrategyGroups(ctx),
 ): LiteralEvaluation | null => {
   const group = groups.find((g) => g.groupKey === evaluation.groupKey);
   if (!group) return null;
-  const fill = group.kind === "repeat" ? null : evaluation.fill;
-  const fillIndex =
-    group.kind === "repeat" || !fill
-      ? 0
-      : Math.max(
-          0,
-          group.fills.findIndex((f) => f.id === fill.id),
-        );
-  return literalEvaluationOf(group, fill, fillIndex, daily, ctx);
+  if (group.kind === "repeat" || !evaluation.fill) {
+    return bestLiteralOfGroup(group, profile, ctx);
+  }
+  const fill = evaluation.fill;
+  const fillIndex = Math.max(
+    0,
+    group.fills.findIndex((f) => f.id === fill.id),
+  );
+  return literalEvaluationOf(group, fill, fillIndex, profile, ctx);
 };

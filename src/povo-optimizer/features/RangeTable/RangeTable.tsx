@@ -10,8 +10,13 @@ import {
 } from "@mui/material";
 
 import { useRangeTable } from "../../atoms/state";
+import {
+  AVG_MONTHLY_MAX_GB,
+  AVG_MONTHLY_MIN_GB,
+  SWITCH_SCAN_STEP_GB,
+} from "../../consts/model";
 import { monthlyCostOf } from "../../domain/conversions";
-import { formatF1, formatYen } from "../../utils/format";
+import { formatF2, formatYen } from "../../utils/format";
 
 const costRange = (from: number, to: number, format: (n: number) => string) =>
   Math.round(from) === Math.round(to)
@@ -27,7 +32,8 @@ export const RangeTable = () => {
         component="h3"
         sx={{ fontWeight: 900, fontSize: 15.5, mb: 1 }}
       >
-        月平均ごとの最適（0.3〜120GB、0.1GB刻み）
+        月平均ごとの最適（{AVG_MONTHLY_MIN_GB}〜{AVG_MONTHLY_MAX_GB}GB、
+        {SWITCH_SCAN_STEP_GB}GB刻み）
       </Typography>
       <TableContainer>
         <Table size="small" aria-label="月平均ごとの最適な買い方">
@@ -45,8 +51,10 @@ export const RangeTable = () => {
                 <TableCell
                   sx={{ whiteSpace: "nowrap", fontFamily: "monospace" }}
                 >
-                  {formatF1(row.fromGb)}〜
-                  {row.toGb >= 119.95 ? "120+" : formatF1(row.toGb)} GB
+                  {row.toGb > row.fromGb
+                    ? `${formatF2(row.fromGb)}〜${formatF2(row.toGb)}`
+                    : formatF2(row.fromGb)}{" "}
+                  GB
                 </TableCell>
                 <TableCell>
                   {row.familyLabel}
@@ -88,6 +96,8 @@ export const RangeTable = () => {
       </TableContainer>
       <Typography sx={{ mt: 1, fontSize: 12.5, color: "text.secondary" }}>
         結論と同じ評価で、プライム・追加トッピング・開始日の設定も反映しています。
+        各行は、その範囲の{SWITCH_SCAN_STEP_GB}
+        GB刻みのすべての点で最適だった買い方です。
       </Typography>
     </Box>
   );

@@ -13,6 +13,7 @@ import { NumberField } from "../../components/NumberField";
 import {
   DAYS_PER_MONTH,
   EVENT_MAX_DAYS,
+  EVENT_MAX_TOTAL_GB,
   EVENT_MIN_DAYS,
 } from "../../consts/model";
 import {
@@ -151,6 +152,7 @@ export const EventCard = ({
           unit="GB"
           step={0.1}
           min={0}
+          max={EVENT_MAX_TOTAL_GB}
           onCommit={(value) => {
             if (value >= 0) patch({ totalGb: value });
           }}
