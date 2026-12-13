@@ -9,7 +9,13 @@
  *   Σ 容量 × 本数 ≥ G、Σ 有効日数 × 本数 ≥ L
  * 本数を実数に緩めた最小の代金（線形計画）は実際の代金を超えない。最適解は高々2種類の組み合わせなので、
  * 1種類と2種類の組をすべて調べる。通常の日に置く使い放題の容量は「通常の日の最大の1日の使用量 × 有効日数」
- * とみなす。k は使用量の多いイベントの日から選ぶのが最も有利で、代金は k について凸なので二分探索で最小にする。
+ * とみなす。
+ * さらに、通常の日の使用量 N は、1本あたり「min(容量, 通常の日の最大の1日の使用量 × 有効日数)」までしか
+ * 賄えない（通常の日には1日にその量までしか使わないので、大容量でも期限までに使い切れない）。手持ち・予定の
+ * バケットも同じ上限で差し引いた残りを N' として、
+ *   Σ 容量 × 本数 ≥ G、Σ min(容量, 最大の使用量 × 有効日数) × 本数 ≥ N'
+ * の線形計画も解き、2つの下限の大きい方をとる（どちらも実際の代金を超えない）。
+ * k は使用量の多いイベントの日から選ぶのが最も有利で、代金は k について凸なので二分探索で最小にする。
  */
 
 import { CAPACITY_EPSILON_GB } from "../consts/model";
@@ -37,6 +43,8 @@ export type ComboBound = {
   tails: Map<number, SpikeTail>;
   /** 通常の日の最大の使用量ごとの、線形計画で使うトッピング（効率の凸包に載るものだけ）。 */
   itemsByRate: Map<number, LpItem[]>;
+  /** 同じく、days の代わりに通常の日に賄える量の上限を持つトッピング。 */
+  normalItemsByRate: Map<number, LpItem[]>;
 };
 
 type LpItem = { price: number; cap: number; days: number };
@@ -90,6 +98,7 @@ export const createComboBound = (
     toppings,
     tails: new Map(),
     itemsByRate: new Map(),
+    normalItemsByRate: new Map(),
   };
 };
 
@@ -149,6 +158,33 @@ const itemsOf = (bound: ComboBound, maxRate: number): LpItem[] => {
   return items;
 };
 
+/** 1本が通常の日に賄える量の上限：min(容量, 通常の日の最大の使用量 × 有効日数)。 */
+const normalReachOf = (capacityGb: number, maxRate: number, days: number) =>
+  Math.min(capacityGb, maxRate * Math.max(0, days));
+
+/** days の代わりに、通常の日に賄える量の上限を持たせたトッピング。 */
+const normalItemsOf = (bound: ComboBound, maxRate: number): LpItem[] => {
+  const cached = bound.normalItemsByRate.get(maxRate);
+  if (cached) return cached;
+  const rate = Math.max(maxRate, CAPACITY_EPSILON_GB);
+  const items = hullItems(
+    bound.toppings.map((topping) => {
+      const reach = normalReachOf(
+        topping.capacityGb,
+        rate,
+        topping.period.days,
+      );
+      return {
+        price: topping.price,
+        cap: Number.isFinite(topping.capacityGb) ? topping.capacityGb : reach,
+        days: reach,
+      };
+    }),
+  );
+  bound.normalItemsByRate.set(maxRate, items);
+  return items;
+};
+
 /** 日 start 以降のイベントの日の使用量（多い順の累積和）。 */
 const spikeTailOf = (bound: ComboBound, start: number): SpikeTail => {
   const cached = bound.tails.get(start);
@@ -166,7 +202,7 @@ const spikeTailOf = (bound: ComboBound, start: number): SpikeTail => {
   return tail;
 };
 
-/** Σ cap·x ≥ gb、Σ days·x ≥ span、x ≥ 0 のもとでの Σ price·x の最小（線形計画）。 */
+/** Σ cap·x ≥ gb、Σ days·x ≥ span、x ≥ 0 のもとでの Σ price·x の最小（線形計画）。days は2つ目の制約の係数。 */
 const coverCostLowerBound = (
   items: readonly LpItem[],
   gb: number,
@@ -229,15 +265,45 @@ export const futureCostLowerBound = (
   const spikeGb = prefix[spikeCount] as number;
   const spanFrom = Math.min(days, Math.max(from, Math.ceil(coveredUntil)));
   const span = bound.daysFrom[spanFrom] as number;
-  const items = itemsOf(bound, bound.maxRateFrom[from] as number);
-  // 使用量の多いイベントの日から k 日を使い放題で賄うときの下限。
-  const costWith = (k: number) =>
-    (k > 0 ? k * bound.unlimitedPerDay : 0) +
-    coverCostLowerBound(
-      items,
-      Math.max(0, normalGb + spikeGb - (prefix[k] as number) - freeGb),
-      span,
+  const maxRate = bound.maxRateFrom[from] as number;
+  const items = itemsOf(bound, maxRate);
+  const normalItems = normalItemsOf(bound, maxRate);
+  // 手持ち・予定のバケットが通常の日に賄える量の上限。使い放題の分は paidFrom で除いてある。
+  let freeNormalGb = 0;
+  for (const lot of state.lots) {
+    if (lot.unlimited) continue;
+    freeNormalGb += Math.min(
+      lot.remaining,
+      maxRate * Math.max(0, lot.expiry - from),
     );
+  }
+  for (const purchase of futureScheduled) {
+    if (!Number.isFinite(purchase.capacityGb)) continue;
+    freeNormalGb +=
+      (purchase.count ?? 1) *
+      normalReachOf(
+        purchase.capacityGb,
+        maxRate,
+        purchase.expiryDay - purchase.day,
+      );
+  }
+  const normalNeedGb = Math.max(0, normalGb - freeNormalGb);
+  // 使用量の多いイベントの日から k 日を使い放題で賄うときの下限。二分探索で同じ k を何度も求めるので覚える。
+  // 通常の日に賄う量が残っていなければ、2つ目の線形計画は1つ目を超えないので解かない。
+  const memo = new Map<number, number>();
+  const costWith = (k: number) => {
+    const cached = memo.get(k);
+    if (cached !== undefined) return cached;
+    const gb = Math.max(0, normalGb + spikeGb - (prefix[k] as number) - freeGb);
+    const paid = coverCostLowerBound(items, gb, span);
+    const value =
+      (k > 0 ? k * bound.unlimitedPerDay : 0) +
+      (normalNeedGb > CAPACITY_EPSILON_GB
+        ? Math.max(paid, coverCostLowerBound(normalItems, gb, normalNeedGb))
+        : paid);
+    memo.set(k, value);
+    return value;
+  };
   if (!Number.isFinite(bound.unlimitedPerDay) || spikeCount === 0) {
     return costWith(0);
   }

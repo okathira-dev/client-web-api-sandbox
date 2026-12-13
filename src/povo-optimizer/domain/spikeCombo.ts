@@ -11,6 +11,8 @@
  * 組み合わせは期間を時系列順にたどる分枝限定法で調べる。期間 g の選び方は g より前の購入に
  * 影響しないので、途中までのシミュレーションの状態を引き継ぐ。購入の代金は増える一方なので、
  * 「途中までの代金＋残りにかかる代金の下限」がそれまでの最安を超えた枝はその先を調べない。
+ * 別の選び方で同じ状態（手持ちのバケットと、次の期間にかかる使い放題）に着いた枝は、この先の
+ * 購入がすべて同じになるので、そこまでの代金・回数・量が劣る方を調べない。
  * 調べるのは上の候補の組み合わせで、それ以外の置き方（任意の日の組み合わせなど）は調べない。
  */
 
@@ -243,19 +245,11 @@ export const candidateCounts = (
   return counts;
 };
 
-/** 使い放題を置く日（前の期間の使い放題がないとして）。同じ置き方の候補を除くのに使う。 */
-const unlimitedPlacement = (days: readonly number[], validity: number) => {
-  const placed: number[] = [];
-  let until = Number.NEGATIVE_INFINITY;
-  for (const day of days) {
-    if (day < until) continue;
-    placed.push(day);
-    until = day + validity;
-  }
-  return placed.join(",");
-};
-
-/** 期間ごとの選び方の候補（吸収・各トッピング）。元の買い方によらないので1回だけ作る。 */
+/**
+ * 期間ごとの選び方の候補（吸収・各トッピング）。元の買い方によらないので1回だけ作る。
+ * 使い放題の k が違っても実際に買う日が同じになることがあるが、それは前の期間の使い放題の
+ * 期限しだいで変わるので、ここでは除かず、期間を調べるときに実際の購入で同じものを除く。
+ */
 export const spikeOptionsOf = (
   groups: readonly SpikeGroup[],
   ctx: PlanContext,
@@ -270,7 +264,6 @@ export const spikeOptionsOf = (
     const options: SpikeOption[] = [{ kind: "absorb" }];
     for (const topping of rolling) {
       if (isUnlimited(topping)) {
-        const seen = new Set<string>();
         for (const k of candidateCounts(
           ranked.length,
           COMBO_UNLIMITED_DENSE_DAYS,
@@ -280,9 +273,6 @@ export const spikeOptionsOf = (
             .slice(0, k)
             .map(({ day }) => day)
             .sort((a, b) => a - b);
-          const signature = unlimitedPlacement(days, topping.period.days);
-          if (seen.has(signature)) continue;
-          seen.add(signature);
           options.push({
             kind: "unlimited",
             topping,
@@ -322,20 +312,38 @@ export type ComboSearch = {
   /** 回数の上限に達して、調べきれなかった組み合わせがあるか。 */
   truncated: boolean;
   bound: ComboBound;
+  /**
+   * 順位表に既にある買い方と同じ中身（円で丸めた金額・回数・量が同じ）の案。別の行として出さないので、
+   * 最安の案に採らず、その次に安い案を探す。
+   */
+  excluded: readonly RankKey[];
 };
 
 export const createComboSearch = (
   maxCost: number,
   bound: ComboBound,
+  excluded: readonly RankKey[] = [],
 ): ComboSearch => ({
   maxCost,
   incumbent: null,
   budget: 0,
   truncated: false,
   bound,
+  excluded,
 });
 
-type GroupPlan = { injections: ScheduledPurchase[]; covered: boolean };
+/** 円で丸めた金額・購入回数・購入量が同じか（並べたときに見分けられない案か）。 */
+export const samePurchasesAs = (a: RankKey, b: RankKey) =>
+  Math.round(a.cost) === Math.round(b.cost) &&
+  Math.abs(a.buys - b.buys) < 1e-6 &&
+  Math.abs(a.boughtGb - b.boughtGb) < 1e-6;
+
+type GroupPlan = {
+  injections: ScheduledPurchase[];
+  covered: boolean;
+  /** 跳ねた日のうち、前の期間の使い放題とこの期間に置くバケットで賄わない日が残るか。 */
+  partial: boolean;
+};
 
 /**
  * 期間の選び方で置くバケット。使い放題は、前の期間に置いた使い放題の有効期間内の日には置かない。
@@ -353,10 +361,15 @@ const planOf = (
 ): GroupPlan & { coveredUntil: number } => {
   const covered = isCoveredBy(group, coveredUntil);
   if (option.kind === "bucket") {
-    return { injections: option.injections, covered, coveredUntil };
+    return {
+      injections: option.injections,
+      covered,
+      partial: !option.full,
+      coveredUntil,
+    };
   }
   if (option.kind === "absorb") {
-    return { injections: [], covered, coveredUntil };
+    return { injections: [], covered, partial: false, coveredUntil };
   }
   const validity = option.topping.period.days;
   const injections: ScheduledPurchase[] = [];
@@ -366,7 +379,68 @@ const planOf = (
     injections.push(scheduledOf(option.topping, day, day + validity));
     until = Math.max(until, day + validity);
   }
-  return { injections, covered, coveredUntil: until };
+  // 置いた使い放題の有効期間に入らない跳ねた日が残れば、一部だけ別に買う案。
+  const partial = group.excess.some((value, i) => {
+    const day = group.from + i;
+    return (
+      value > CAPACITY_EPSILON_GB &&
+      day >= coveredUntil &&
+      !injections.some((p) => p.day <= day && day < p.expiryDay)
+    );
+  });
+  return { injections, covered, partial, coveredUntil: until };
+};
+
+/**
+ * 同じ状態から先は同じ代金・回数・量が足されるので、a まで来た経路の方が b より最後まで下位にならないか。
+ * 順位は円で丸めて比べるため、1円以上安いか、金額が同じで回数・量で勝つか、どれも劣らないときだけ認める。
+ */
+const dominates = (a: RankKey, b: RankKey) => {
+  const buys = a.buys - b.buys;
+  const gb = a.boughtGb - b.boughtGb;
+  if (a.cost <= b.cost - 1 + 1e-9) return true;
+  if (Math.abs(a.cost - b.cost) < 1e-9) {
+    if (buys < -1e-6) return true;
+    if (Math.abs(buys) <= 1e-6) return gb >= -1e-6;
+  }
+  return a.cost <= b.cost + 1e-9 && buys <= 1e-6 && gb >= -1e-6;
+};
+
+/** 期間に置く購入が同じ選び方を見分ける署名（次の期間にかかる使い放題の期限を含む）。 */
+const planSignature = (
+  plan: GroupPlan & { coveredUntil: number },
+  end: number,
+) =>
+  `${plan.coveredUntil > end ? plan.coveredUntil : ""}|${plan.injections
+    .map((p) => `${p.toppingId}@${p.day}x${p.count ?? 1}`)
+    .join(",")}`;
+
+/**
+ * 期間の終わりのシミュレーションの状態の署名。手持ちのバケット・次の期間にかかる使い放題の期限・
+ * 案から除く条件（すべて吸収か、補充を買ったか、不足があるか）が同じなら、この先の購入は同じになる。
+ * 残量と期限は小数6桁で比べる。
+ */
+const stateSignature = (
+  state: SimState,
+  coveredUntil: number,
+  end: number,
+  allAbsorb: boolean,
+) => {
+  const lots = state.lots
+    .map(
+      (lot) =>
+        `${lot.expiry.toFixed(6)}:${lot.unlimited ? "u" : lot.remaining.toFixed(6)}:${lot.price}:${lot.capacityGb}:${lot.validity}`,
+    )
+    .sort()
+    .join(",");
+  const flags = [
+    allAbsorb,
+    state.result.fillBuys > 0,
+    state.result.shortageGb > CAPACITY_EPSILON_GB,
+  ]
+    .map((flag) => (flag ? 1 : 0))
+    .join("");
+  return `${coveredUntil > end ? coveredUntil : ""}|${flags}|${lots}`;
 };
 
 export type ComboSearchMode =
@@ -439,6 +513,12 @@ export const spikeComboFor = (
         : Number.POSITIVE_INFINITY,
     );
 
+  // 全部を調べるときは、期間ごとに着いた状態と、そこまでの代金・回数・量のうち最良のものを覚える。
+  // 1回の呼び出しの中だけで使う（打ち切られた探索の記録を、調べ直しに持ち越さない）。
+  // 劣る経路の先は、優る経路の先より必ず下位なので最安は変わらない。ただし優る経路の先が既にある買い方と
+  // 同じ中身（excluded）で除かれた場合、劣る経路の先にある次点は探さない。
+  const reached = mode === "full" ? new Map<string, RankKey>() : null;
+
   // 再帰の中で更新するので、入れ物に持つ。
   const result: {
     found: {
@@ -476,8 +556,17 @@ export const spikeComboFor = (
       : typeof mode === "object"
         ? [mode.path[g] ?? 0]
         : Array.from(list.keys());
+    // 使い放題は、違う k でも実際に置く購入が同じになることがある（有効期間内の日や、前の期間の
+    // 使い放題で覆われた日には置かないため）。同じなら番号の小さい方だけを調べる。
+    const plannedSignatures = new Set<string>();
     for (const c of candidates) {
-      const plan = planOf(group, list[c] as SpikeOption, coveredUntil);
+      const option = list[c] as SpikeOption;
+      const plan = planOf(group, option, coveredUntil);
+      if (option.kind === "unlimited") {
+        const signature = planSignature(plan, end);
+        if (plannedSignatures.has(signature)) continue;
+        plannedSignatures.add(signature);
+      }
       if (
         Math.round(state.result.cost + costOf(plan.injections) + fixedAfter) >
         limit()
@@ -505,6 +594,23 @@ export const spikeComboFor = (
         fixedAfter +
         futureCostLowerBound(search.bound, next, futureScheduled[g] ?? [], end);
       if (Math.round(lowerBound) > limit()) continue;
+      if (reached) {
+        const key = stateSignature(
+          next,
+          plan.coveredUntil,
+          end,
+          c === 0 && choice.every((x) => x === 0),
+        );
+        const sofar: RankKey = {
+          cost: next.result.cost,
+          buys: next.result.buys,
+          boughtGb: next.result.boughtGb,
+          order: 0,
+        };
+        const previous = reached.get(key);
+        if (previous && dominates(previous, sofar)) continue;
+        reached.set(key, sofar);
+      }
       children.push({ c, plan, next, lowerBound });
     }
     children.sort((a, b) => a.lowerBound - b.lowerBound || a.c - b.c);
@@ -513,7 +619,11 @@ export const spikeComboFor = (
       const nextChoice = [...choice, c];
       const nextPlans = [
         ...plans,
-        { injections: plan.injections, covered: plan.covered },
+        {
+          injections: plan.injections,
+          covered: plan.covered,
+          partial: plan.partial,
+        },
       ];
       if (!isLast) {
         visit(g + 1, next, plan.coveredUntil, nextChoice, nextPlans);
@@ -534,6 +644,9 @@ export const spikeComboFor = (
         order,
       };
       if (Math.round(key.cost) > limit()) continue;
+      if (search.excluded.some((other) => samePurchasesAs(key, other))) {
+        continue;
+      }
       if (search.incumbent && compareRankKeys(key, search.incumbent) >= 0) {
         continue;
       }
@@ -566,11 +679,6 @@ export const spikeComboFor = (
         ? { kind: "covered", ...range }
         : { kind: "absorb", ...range };
     }
-    const partial =
-      option.kind === "unlimited"
-        ? option.days.length < group.daysWithExcess
-        : countOf(option.injections) <
-          countOf(dedicatedInjections(group, option.topping));
     return {
       kind: option.kind,
       ...range,
@@ -581,7 +689,7 @@ export const spikeComboFor = (
       })),
       count: countOf(plan.injections),
       cost: costOf(plan.injections),
-      partial,
+      partial: plan.partial,
     };
   });
 

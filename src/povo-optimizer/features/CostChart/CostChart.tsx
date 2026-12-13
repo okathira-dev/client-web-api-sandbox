@@ -134,7 +134,7 @@ export const CostChart = () => {
           <text
             x={4}
             y={PAD_TOP + 4}
-            fontSize={FONT_SIZE - 1}
+            fontSize={FONT_SIZE}
             fill="currentColor"
             dominantBaseline="hanging"
             transform={`rotate(-90 4 ${PAD_TOP + 4})`}
@@ -159,7 +159,7 @@ export const CostChart = () => {
             x={W - PAD_RIGHT}
             y={H - 2}
             textAnchor="end"
-            fontSize={FONT_SIZE - 1}
+            fontSize={FONT_SIZE}
             fill="currentColor"
           >
             月平均（GB/月）
@@ -234,7 +234,7 @@ export const CostChart = () => {
           mb: 0,
           p: 0,
           listStyle: "none",
-          fontSize: 12.5,
+          fontSize: 14,
           color: "text.secondary",
         }}
       >
@@ -271,7 +271,7 @@ export const CostChart = () => {
       <Typography
         id={captionId}
         component="figcaption"
-        sx={{ fontSize: 12.5, color: "text.secondary", mt: 1 }}
+        sx={{ fontSize: 14, color: "text.secondary", mt: 1 }}
       >
         各線は、そのトッピングだけを買い直し続けたときの年平均です。点線はすべての買い方の中の最安で、
         02の結論と同じ計算です。線は{SWITCH_SCAN_STEP_GB}

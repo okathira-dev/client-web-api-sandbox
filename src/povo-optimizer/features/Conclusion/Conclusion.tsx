@@ -141,9 +141,7 @@ export const Conclusion = () => {
           </Typography>
         </Box>
         {normalWinnerBaseline ? (
-          <Typography
-            sx={{ mt: 1.25, fontSize: 13.5, color: "text.secondary" }}
-          >
+          <Typography sx={{ mt: 1.25, fontSize: 14, color: "text.secondary" }}>
             年平均は、この買い方を長く続けたときの1年あたりの支払額です。計算を始める日（
             {horizonStart}）からの1年の支払額は{" "}
             <Box component="b" sx={{ color: "text.primary" }}>
@@ -196,7 +194,7 @@ export const Conclusion = () => {
               borderRadius: 2.5,
               px: 1.75,
               py: 1.25,
-              fontSize: 13.5,
+              fontSize: 14,
             }}
           >
             プライムの年会費も含めて比べると：データだけの最安（

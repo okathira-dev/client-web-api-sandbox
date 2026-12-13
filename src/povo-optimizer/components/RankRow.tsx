@@ -60,7 +60,7 @@ export const RankRow = ({
       <Typography sx={{ fontWeight: 700, fontSize: 14.5, lineHeight: 1.4 }}>
         {name}
       </Typography>
-      <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>
+      <Typography sx={{ fontSize: 14, color: "text.secondary" }}>
         {detail}
       </Typography>
     </Box>
@@ -81,13 +81,13 @@ export const RankRow = ({
         {price}
       </Typography>
       <Typography
-        sx={{ fontFamily: "monospace", fontSize: 12, color: "text.secondary" }}
+        sx={{ fontFamily: "monospace", fontSize: 13, color: "text.secondary" }}
       >
         {priceSub}
       </Typography>
     </Box>
     <Typography
-      sx={{ gridColumn: "2 / -1", fontSize: 12.5, color: "text.secondary" }}
+      sx={{ gridColumn: "2 / -1", fontSize: 14, color: "text.secondary" }}
     >
       {note}
     </Typography>

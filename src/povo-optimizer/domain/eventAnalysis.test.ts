@@ -13,18 +13,20 @@ import {
   scheduledOf,
   simulate,
 } from "./simulate";
-import { type SpikeOption, spikeGroupsOf, spikeOptionsOf } from "./spikeCombo";
+import { samePurchasesAs, spikeGroupsOf, spikeOptionsOf } from "./spikeCombo";
 import {
   bestLiteralOfGroup,
   buildStrategyGroups,
   compareRankKeys,
   createSteadyEvaluator,
   evaluateLiteral,
+  isRolling,
   type LiteralEvaluation,
   literalOfEvaluation,
   type RankKey,
+  rankKeyOf,
 } from "./strategies";
-import type { PlanContext, Topping } from "./types";
+import type { PlanContext, RollingTopping, Topping } from "./types";
 
 const yen = (n: number) => Math.round(n);
 
@@ -233,6 +235,69 @@ describe("突発専用プランの併用案", () => {
     ]);
   });
 
+  test("前の期間の使い放題が一部の日だけを覆うとき、残りの日に置く使い放題も比べる", () => {
+    // 3日間の使い放題（300円）を12/2に置くと12/4まで覆い、次の期間（12/4〜12/5）は12/5だけが残る。
+    // 以前は「12/4に1本」と「12/4・12/5に置く」を同じ候補として除き、12/5に3日間を置く案（300円）を
+    // 調べず、1日使い放題（330円）を置いていた。
+    const ctx = contextOf({
+      extraToppings: [custom("unl3", Number.POSITIVE_INFINITY, days(3), 300)],
+    });
+    const analysis = analyze(
+      2.78,
+      [extra("2026-12-02", 1, 40, "a"), extra("2026-12-04", 2, 60, "b")],
+      ctx,
+    );
+    expect(analysis.comboSearchTruncated).toBe(false);
+    expect(yen(analysis.combo?.cost ?? 0)).toBe(13470);
+    const methods = analysis.combo?.methods ?? [];
+    expect(methods.map((m) => m.kind)).toEqual(["unlimited", "unlimited"]);
+    const second = methods[1];
+    if (second?.kind === "unlimited") {
+      expect(second.topping.id).toBe("unl3");
+      expect(second.purchases).toEqual([{ day: 4, count: 1 }]);
+      // 12/4は前の使い放題、12/5はこの使い放題で賄うので、一部ではない。
+      expect(second.partial).toBe(false);
+    }
+  });
+
+  test("最安の併用案が既にある買い方と同じ中身なら、その次に安い併用案を出す", () => {
+    // 月12.5GB・1/18に+1GB、1/24から3日間で+1GB。最安の併用案は順位表の買い方と同じ中身になる。
+    // 以前はそれを除いた結果、併用案の行がなくなっていた。
+    const analysis = analyze(
+      12.5,
+      [extra("2027-01-18", 1, 1, "a"), extra("2027-01-24", 3, 1, "b")],
+      contextOf(),
+    );
+    expect(analysis.comboSearchTruncated).toBe(false);
+    expect(yen(analysis.combo?.cost ?? 0)).toBe(29900);
+    const combo = analysis.combo;
+    expect(
+      combo &&
+        analysis.rows.some(
+          (row) =>
+            row.kind === "strategy" &&
+            samePurchasesAs(rankKeyOf(row.evaluation), {
+              cost: combo.cost,
+              buys: combo.buys,
+              boughtGb: combo.boughtGb,
+              order: 0,
+            }),
+        ),
+    ).toBe(false);
+  });
+
+  test("イベントが12件あっても、上限の回数の中で調べ終える", () => {
+    // 29日おきに1〜3日・各+20GB。以前は上限に達して「暫定」の20,130円を出していた（最安は19,800円）。
+    const events = Array.from({ length: 12 }, (_, i) =>
+      extra(isoDay(i * 29), [1, 3, 2][i % 3] as number, 20, `e${i}`),
+    );
+    const analysis = analyze(2.78, events, contextOf());
+    expect(analysis.comboSearchTruncated).toBe(false);
+    expect(
+      yen(rowCost(analysis.best as NonNullable<typeof analysis.best>)),
+    ).toBe(19800);
+  }, 60_000);
+
   test.each([
     [6.4, false, ["2026-12-20", 2, 25], ["2027-08-11", 1, 40]],
     [2.78, true, ["2027-01-05", 3, 18], ["2027-01-12", 2, 9]],
@@ -245,25 +310,66 @@ describe("突発専用プランの併用案", () => {
         extra(a[0], a[1], a[2], "a"),
         extra(b[0], b[1], b[2], "b"),
       ];
-      const analysis = analyze(avg, events, ctx);
-      expect(analysis.comboSearchTruncated).toBe(false);
-      const expected = bruteForceCombo(avg, events, ctx);
-      expect(analysis.combo ? yen(analysis.combo.cost) : null).toBe(
-        expected ? yen(expected.cost) : null,
-      );
+      expectSameAsBruteForce(avg, events, ctx);
     },
   );
+
+  test("乱数で作った入力でも、分枝限定法の結果が総当たりと一致する", () => {
+    // 追加の使い放題（2〜4日間）・小容量のトッピング・プライム必要を混ぜ、イベントを置く。
+    const random = seeded(20261214);
+    const pick = <T>(values: readonly T[]) =>
+      values[Math.floor(random() * values.length)] as T;
+    for (let n = 0; n < 24; n++) {
+      const extraToppings: Topping[] = [];
+      if (random() < 0.5) {
+        extraToppings.push(
+          custom(
+            `u${n}`,
+            Number.POSITIVE_INFINITY,
+            days(pick([2, 3, 4])),
+            pick([200, 300, 450, 700]),
+          ),
+        );
+      }
+      if (random() < 0.3) {
+        extraToppings.push(
+          custom(
+            `b${n}`,
+            pick([2, 5]),
+            days(pick([3, 7, 365])),
+            pick([100, 300, 600]),
+          ),
+        );
+      }
+      const ctx = contextOf({ primeRequired: random() < 0.25, extraToppings });
+      const avg = pick([0.3, 0.5, 1, 2.78, 4, 6.4, 12.5]);
+      // 総当たりは期間の数の指数で増えるので、イベントは1〜2件にする（3件以上は固定の例で確かめる）。
+      const count = random() < 0.8 ? 2 : 1;
+      let day = Math.floor(random() * 60);
+      const events: UsageEvent[] = [];
+      for (let i = 0; i < count; i++) {
+        events.push(
+          extra(
+            isoDay(day),
+            pick([1, 1, 2, 3]),
+            pick([1, 3, 8, 15, 30, 60]),
+            `e${i}`,
+          ),
+        );
+        day += pick([2, 3, 4, 5, 10, 40, 120]) + 3;
+      }
+      expectSameAsBruteForce(avg, events, ctx);
+    }
+  }, 120_000);
 });
 
 describe("極端な入力", () => {
   test("1日に10万GBでも上限なしに数え、不足を無視しない", () => {
-    const started = Date.now();
     const analysis = analyze(
       2.78,
       [extra("2026-12-01", 1, 100_000)],
       contextOf(),
     );
-    expect(Date.now() - started).toBeLessThan(3000);
     // 3GB（30日間）のままなら33,334本以上買う（以前は1日1万本で打ち切り、約990万円と表示していた）。
     expect(analysis.normalWinner?.key).toBe("rep:3g30");
     expect(analysis.normalWinner?.sim.shortageGb).toBe(0);
@@ -273,7 +379,7 @@ describe("極端な入力", () => {
         expect(row.evaluation.sim.shortageGb).toBe(0);
       }
     }
-  });
+  }, 60_000);
 
   test("小容量の追加トッピングと大きなイベントでも、不足のある買い方は順位に載らない", () => {
     const ctx = contextOf({
@@ -306,7 +412,50 @@ describe("極端な入力", () => {
   });
 });
 
-/** 併用案を、元の買い方 × 期間ごとの選び方の全組み合わせで調べる（テスト用の素朴な実装）。 */
+/** 2026-12-01 から n 日後の日付。 */
+const isoDay = (n: number) =>
+  new Date(Date.UTC(2026, 11, 1 + n)).toISOString().slice(0, 10);
+
+/** 再現できる乱数（線形合同法）。 */
+const seeded = (seed: number) => {
+  let state = seed;
+  return () => {
+    state = (state * 1103515245 + 12345) % 2147483648;
+    return state / 2147483648;
+  };
+};
+
+const expectSameAsBruteForce = (
+  avg: number,
+  events: readonly UsageEvent[],
+  ctx: PlanContext,
+) => {
+  const analysis = analyze(avg, events, ctx);
+  expect(analysis.comboSearchTruncated).toBe(false);
+  const expected = bruteForceCombo(avg, events, ctx);
+  const found = analysis.combo ? comboKey(analysis.combo) : null;
+  expect(found && [yen(found.cost), found.buys, found.boughtGb]).toEqual(
+    expected && [yen(expected.cost), expected.buys, expected.boughtGb],
+  );
+};
+
+const comboKey = (combo: {
+  cost: number;
+  buys: number;
+  boughtGb: number;
+}): RankKey => ({ ...combo, order: 0 });
+
+/** 総当たりで使う期間ごとの選び方。 */
+type BruteOption =
+  | { kind: "absorb" }
+  | { kind: "unlimited"; topping: RollingTopping; days: number[] }
+  | { kind: "bucket"; injections: readonly ScheduledPurchase[] };
+
+/**
+ * 併用案を、元の買い方 × 期間ごとの選び方の全組み合わせで調べる（テスト用の素朴な実装）。
+ * 使い放題の候補（跳ね分の大きい日から k 日、k = 1〜全日）は探索とは別に作り、同じ購入になる候補も除かない。
+ * 専用トッピングの候補（跳ね分だけを回したときの購入の先頭 k 本）は探索と同じものを使う。
+ */
 const bruteForceCombo = (
   avg: number,
   events: readonly UsageEvent[],
@@ -340,7 +489,35 @@ const bruteForceCombo = (
     if (variant && !bases.has(variant.key)) bases.set(variant.key, variant);
   }
   const spikeGroups = spikeGroupsOf(built);
-  const options = spikeOptionsOf(spikeGroups, ctx);
+  const shared = spikeOptionsOf(spikeGroups, ctx);
+  const unlimited = ctx.toppings
+    .filter(isRolling)
+    .filter((t) => !Number.isFinite(t.capacityGb));
+  const options: BruteOption[][] = spikeGroups.map((group, g) => {
+    const rankedDays = group.excess
+      .map((value, i) => ({ day: group.from + i, value }))
+      .filter(({ value }) => value > CAPACITY_EPSILON_GB)
+      .sort((a, b) => b.value - a.value || a.day - b.day);
+    const list: BruteOption[] = [{ kind: "absorb" }];
+    for (const topping of unlimited) {
+      for (let k = 1; k <= rankedDays.length; k++) {
+        list.push({
+          kind: "unlimited",
+          topping,
+          days: rankedDays
+            .slice(0, k)
+            .map(({ day }) => day)
+            .sort((a, b) => a - b),
+        });
+      }
+    }
+    for (const option of shared[g] ?? []) {
+      if (option.kind === "bucket") {
+        list.push({ kind: "bucket", injections: option.injections });
+      }
+    }
+    return list;
+  });
   /** 選び方の組み合わせで置くバケット。覆われた期間に買う組み合わせは null（調べない）。 */
   const injectionsOf = (
     choice: readonly number[],
@@ -354,7 +531,7 @@ const bruteForceCombo = (
           value <= CAPACITY_EPSILON_GB || group.from + i < coveredUntil,
       );
       if (covered && choice[g] !== 0) return null;
-      const option = options[g]?.[choice[g] as number] as SpikeOption;
+      const option = options[g]?.[choice[g] as number] as BruteOption;
       if (option.kind === "bucket") injections.push(...option.injections);
       if (option.kind !== "unlimited") continue;
       const validity = option.topping.period.days;
@@ -366,56 +543,46 @@ const bruteForceCombo = (
     }
     return injections;
   };
-  let best: RankKey | null = null;
-  for (const base of bases.values()) {
-    for (let c0 = 0; c0 < (options[0]?.length ?? 1); c0++) {
-      for (let c1 = 0; c1 < (options[1]?.length ?? 1); c1++) {
-        if (c0 === 0 && c1 === 0) continue;
-        const injections = injectionsOf([c0, c1]);
-        if (!injections) continue;
-        const sim = simulate(profile, {
-          scheduled: [...base.policy.scheduled, ...injections],
-          fill: base.policy.fill,
-        });
-        const cost = sim.cost + base.primeCost;
-        if (
-          sim.shortageGb > CAPACITY_EPSILON_GB ||
-          (base.policy.scheduled.length === 0 && sim.fillBuys === 0) ||
-          Math.round(cost) >= Math.round(base.annualCost)
-        ) {
-          continue;
-        }
-        const key = {
-          cost,
-          buys: sim.buys,
-          boughtGb: sim.boughtGb,
-          order: base.order + 0.5,
-        };
-        if (!best || compareRankKeys(key, best) < 0) best = key;
-      }
-    }
-  }
   // 順位表（上位 EVENT_RANKING_LIMIT 件）に入らない併用案と、既にある買い方と同じ中身の案は出さない。
-  const shown = ranked.slice(0, EVENT_RANKING_LIMIT);
-  const threshold = shown[shown.length - 1];
-  if (
-    best &&
-    threshold &&
-    Math.round(best.cost) > Math.round(threshold.annualCost)
-  ) {
-    return null;
-  }
-  const found = best;
-  if (
-    found &&
-    shown.some(
-      (e) =>
-        Math.round(e.annualCost) === Math.round(found.cost) &&
-        Math.abs(e.buysPerYear - found.buys) < 1e-6 &&
-        Math.abs(e.boughtGbPerYear - found.boughtGb) < 1e-6,
-    )
-  ) {
-    return null;
-  }
+  const shown = ranked.slice(0, EVENT_RANKING_LIMIT).map(rankKeyOf);
+  const maxCost =
+    ranked[EVENT_RANKING_LIMIT - 1]?.annualCost ?? Number.POSITIVE_INFINITY;
+  let best: RankKey | null = null;
+  const choice: number[] = [];
+  const visit = (g: number) => {
+    if (g < spikeGroups.length) {
+      for (let c = 0; c < (options[g]?.length ?? 1); c++) {
+        choice[g] = c;
+        visit(g + 1);
+      }
+      return;
+    }
+    if (choice.every((c) => c === 0)) return;
+    const injections = injectionsOf(choice);
+    if (!injections) return;
+    for (const base of bases.values()) {
+      const sim = simulate(profile, {
+        scheduled: [...base.policy.scheduled, ...injections],
+        fill: base.policy.fill,
+      });
+      const key: RankKey = {
+        cost: sim.cost + base.primeCost,
+        buys: sim.buys,
+        boughtGb: sim.boughtGb,
+        order: base.order + 0.5,
+      };
+      if (
+        sim.shortageGb > CAPACITY_EPSILON_GB ||
+        (base.policy.scheduled.length === 0 && sim.fillBuys === 0) ||
+        Math.round(key.cost) >= Math.round(base.annualCost) ||
+        Math.round(key.cost) > Math.round(maxCost) ||
+        shown.some((other) => samePurchasesAs(key, other))
+      ) {
+        continue;
+      }
+      if (!best || compareRankKeys(key, best) < 0) best = key;
+    }
+  };
+  visit(0);
   return best;
 };

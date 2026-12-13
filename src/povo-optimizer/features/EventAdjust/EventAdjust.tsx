@@ -26,7 +26,7 @@ export const EventAdjust = () => {
       sub="その日だけ使う量を変えて計算し直します"
     >
       <Paper variant="outlined" sx={{ p: 2.25, borderRadius: 3.5 }}>
-        <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>
+        <Typography sx={{ fontSize: 14, color: "text.secondary" }}>
           旅行・帰省・テザリングなど、その日・その期間だけ使う量が変わるときに追加します。
         </Typography>
         <Stack
@@ -62,7 +62,7 @@ export const EventAdjust = () => {
               borderStyle: "dashed",
               borderColor: "divider",
               borderRadius: 3,
-              fontSize: 13.5,
+              fontSize: 14,
               color: "text.secondary",
             }}
           >

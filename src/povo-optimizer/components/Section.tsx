@@ -48,7 +48,7 @@ export const Section = ({ no, title, sub, children }: SectionProps) => {
         {sub ? (
           <Typography
             component="span"
-            sx={{ fontSize: 13, color: "text.secondary" }}
+            sx={{ fontSize: 14, color: "text.secondary" }}
           >
             {sub}
           </Typography>

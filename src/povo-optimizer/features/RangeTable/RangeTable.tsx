@@ -68,7 +68,7 @@ export const RangeTable = () => {
                       component="span"
                       sx={{
                         display: "block",
-                        fontSize: 12,
+                        fontSize: 13,
                         color: "text.secondary",
                       }}
                     >
@@ -99,7 +99,7 @@ export const RangeTable = () => {
           </TableBody>
         </Table>
       </TableContainer>
-      <Typography sx={{ mt: 1, fontSize: 12.5, color: "text.secondary" }}>
+      <Typography sx={{ mt: 1, fontSize: 14, color: "text.secondary" }}>
         02の結論と同じ計算で、プライム・追加トッピング・計算を始める日の設定も反映しています。
         各行は、その範囲を{SWITCH_SCAN_STEP_GB}
         GB刻みで調べたすべての点でいちばん安かった買い方です。

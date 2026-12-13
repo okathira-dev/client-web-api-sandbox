@@ -40,7 +40,7 @@ export const StrategyRanking = () => {
         component="ul"
         sx={{
           mt: 1.5,
-          fontSize: 13,
+          fontSize: 14,
           color: "text.secondary",
           pl: 2.5,
           "& li": { mb: 0.5 },
@@ -66,7 +66,7 @@ export const StrategyRanking = () => {
           その月に足りなくなったら買い足します。
         </li>
       </Box>
-      <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>
+      <Typography sx={{ fontSize: 14, color: "text.secondary" }}>
         短期のトッピングを2種類以上組み合わせる買い方や、90日・180日のトッピングを決まった間隔で買う買い方は比べていません。
         同じ金額のときは買う回数が少ない方、次に買う量が多い方を上にし、それでも同じなら一覧の順に並べます。
       </Typography>

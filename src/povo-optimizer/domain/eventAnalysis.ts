@@ -17,6 +17,7 @@ import {
   createComboSearch,
   improveCombo,
   type SpikeCombo,
+  samePurchasesAs,
   spikeComboFor,
   spikeGroupsOf,
   spikeOptionsOf,
@@ -89,9 +90,7 @@ const sameAsStrategy = (combo: SpikeCombo, rows: readonly EventRow[]) =>
   rows.some(
     (row) =>
       row.kind === "strategy" &&
-      Math.round(row.evaluation.annualCost) === Math.round(combo.cost) &&
-      Math.abs(row.evaluation.buysPerYear - combo.buys) < 1e-6 &&
-      Math.abs(row.evaluation.boughtGbPerYear - combo.boughtGb) < 1e-6,
+      samePurchasesAs(comboRankKey(combo), rankKeyOf(row.evaluation)),
   );
 
 /**
@@ -164,10 +163,13 @@ export const analyzeEvents = (
       ctx,
       groups,
     );
-    // 順位表（上位 EVENT_RANKING_LIMIT 件）に入らない案は探さない。
+    // 順位表（上位 EVENT_RANKING_LIMIT 件）に入らない案は探さない。順位表の買い方と同じ中身の案は
+    // 別の行として出さないので、それを除いた中で最安の案を探す。
+    const shown = ranked.slice(0, EVENT_RANKING_LIMIT);
     const search = createComboSearch(
       ranked[EVENT_RANKING_LIMIT - 1]?.annualCost ?? Number.POSITIVE_INFINITY,
       createComboBound(profile, spikeGroups, ctx.toppings.filter(isRolling)),
+      shown.map(rankKeyOf),
     );
     // まず元の買い方ごとに、全期間で同じトッピングを置く案と、貪欲に1通りたどる案で暫定の最安を作り、
     // 枝刈りを効きやすくする。

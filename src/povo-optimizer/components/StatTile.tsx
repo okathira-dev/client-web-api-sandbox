@@ -9,7 +9,7 @@ type StatTileProps = {
 
 export const StatTile = ({ label, value, unit }: StatTileProps) => (
   <Box sx={{ bgcolor: "action.hover", borderRadius: 2.5, px: 1.5, py: 1.25 }}>
-    <Typography sx={{ fontSize: 12, fontWeight: 700, color: "text.secondary" }}>
+    <Typography sx={{ fontSize: 13, fontWeight: 700, color: "text.secondary" }}>
       {label}
     </Typography>
     <Typography
@@ -26,7 +26,7 @@ export const StatTile = ({ label, value, unit }: StatTileProps) => (
         <Box
           component="span"
           sx={{
-            fontSize: 12,
+            fontSize: 13,
             color: "text.secondary",
             fontFamily: "inherit",
             ml: 0.5,

@@ -52,7 +52,7 @@ const AvgMonthlyInput = () => {
       <Typography sx={{ fontWeight: 700, fontSize: 14 }}>
         月平均の使用量
       </Typography>
-      <Typography sx={{ fontSize: 12.5, color: "text.secondary", mb: 1.5 }}>
+      <Typography sx={{ fontSize: 14, color: "text.secondary", mb: 1.5 }}>
         毎日同じペースで使うとして計算します（1日あたり＝月平均 ÷ 30）。
       </Typography>
       <Box
@@ -130,7 +130,7 @@ const HorizonStartInput = () => {
         slotProps={{ inputLabel: { shrink: true } }}
         sx={{ width: 190 }}
       />
-      <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 0.75 }}>
+      <Typography sx={{ fontSize: 14, color: "text.secondary", mt: 0.75 }}>
         この日から365日間の支払いを数えます。毎月自動で買うトッピングは、この日に始めて毎月同じ日に更新されるとして数えます。
       </Typography>
     </Box>
@@ -164,7 +164,7 @@ export const UsageInput = () => {
         >
           <AccordionSummary
             expandIcon={
-              <Box component="span" aria-hidden sx={{ fontSize: 12 }}>
+              <Box component="span" aria-hidden sx={{ fontSize: 13 }}>
                 ▼
               </Box>
             }

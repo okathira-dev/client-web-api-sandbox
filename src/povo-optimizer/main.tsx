@@ -18,6 +18,10 @@ const theme = createTheme({
   },
   shape: { borderRadius: 4 },
   components: {
+    // 入力欄の下の説明（範囲・エラー）は標準だと12pxで小さいので、13pxにする。
+    MuiFormHelperText: {
+      styleOverrides: { root: { fontSize: "0.8125rem" } },
+    },
     // 入力欄の枠線は標準だと背景とのコントラスト比が 3:1 に届かないため、濃くする。
     MuiOutlinedInput: {
       styleOverrides: {

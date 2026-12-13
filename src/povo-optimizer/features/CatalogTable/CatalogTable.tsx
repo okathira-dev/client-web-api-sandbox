@@ -88,7 +88,7 @@ export const CatalogTable = () => {
                     component="span"
                     sx={{
                       display: "block",
-                      fontSize: 11.5,
+                      fontSize: 13,
                       color: "text.secondary",
                     }}
                   >
@@ -103,7 +103,7 @@ export const CatalogTable = () => {
       </TableContainer>
       <Box
         component="ul"
-        sx={{ mt: 1, fontSize: 12.5, color: "text.secondary", pl: 2.5 }}
+        sx={{ mt: 1, fontSize: 14, color: "text.secondary", pl: 2.5 }}
       >
         <li>
           プライム付きトッピングのキャンペーン価格はデータ料金＋3,500円、通常価格はデータ料金＋

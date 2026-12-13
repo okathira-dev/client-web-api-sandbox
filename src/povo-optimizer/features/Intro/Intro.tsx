@@ -31,7 +31,7 @@ export const Intro = () => (
       月平均の使用量を入れると、povo2.0
       のデータトッピングをいちばん安く買う方法を計算します。旅行などで多く使う日がある場合や、Amazonプライムも必要な場合にも対応します。
     </Typography>
-    <Typography sx={{ mt: 0.75, fontSize: 12.5, color: "text.secondary" }}>
+    <Typography sx={{ mt: 0.75, fontSize: 14, color: "text.secondary" }}>
       価格は{japaneseDateOf(PRICE_AS_OF)}
       時点（税込）。計算はブラウザー内で行い、入力した内容は送信しません。前提は「07
       計算のしくみ」にまとめています。

@@ -35,10 +35,7 @@ const Tile = ({
         </Box>
       ) : null}
     </Typography>
-    <Typography
-      component="div"
-      sx={{ fontSize: 13.5, color: "text.secondary" }}
-    >
+    <Typography component="div" sx={{ fontSize: 14, color: "text.secondary" }}>
       {children}
     </Typography>
   </Paper>

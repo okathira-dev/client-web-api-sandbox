@@ -1,11 +1,12 @@
 import { contextOf } from "./__fixtures__/context";
+import { evenProfile, simulate } from "./simulate";
 import { createSteadyEvaluator } from "./strategies";
 import {
   capacitySlackOf,
   headroomOf,
   longestDeliveryDaysOf,
 } from "./tolerance";
-import type { Topping } from "./types";
+import type { RollingTopping, Topping } from "./types";
 import { buildWinnerGrid } from "./winnerGrid";
 
 const custom = (
@@ -110,17 +111,30 @@ describe("追加購入の余裕", () => {
 });
 
 describe("計算量", () => {
-  test("小容量・低価格の追加トッピングがあっても、最適の一覧はすぐ作れる", () => {
-    // 以前は購入を1本ずつ記録していたため約7秒かかった組み合わせ。
+  // 以前は購入を1本ずつ記録していたため、最適の一覧に約7秒かかった組み合わせ。
+  // かかる時間は実行環境で大きく変わるので、まとめて数えていることを記録の件数で確かめる。
+  test("小容量・低価格の追加トッピングでも、補充は1本ずつ記録せずにまとめて数える", () => {
+    const tiny: RollingTopping = {
+      ...custom("a", 0.1, { kind: "days", days: 365 }, 1),
+      period: { kind: "days", days: 365 },
+    };
+    const sim = simulate(
+      evenProfile(200 / 30, 365),
+      { scheduled: [], fill: tiny },
+      { record: true },
+    );
+    expect(sim.buys).toBeGreaterThan(24_000);
+    expect(sim.purchases.length).toBeLessThanOrEqual(3);
+  });
+
+  test("小容量・低価格の追加トッピングがあっても、最適の一覧を作れる", () => {
     const ctx = contextOf({
       extraToppings: [
         custom("a", 0.1, { kind: "days", days: 365 }, 1),
         custom("m", 10, { kind: "monthly" }, 1),
       ],
     });
-    const started = Date.now();
     const grid = buildWinnerGrid(createSteadyEvaluator(ctx));
-    expect(Date.now() - started).toBeLessThan(3000);
     expect(grid.length).toBeGreaterThan(3000);
-  });
+  }, 60_000);
 });

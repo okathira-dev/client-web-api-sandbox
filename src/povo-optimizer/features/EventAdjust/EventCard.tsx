@@ -189,7 +189,7 @@ export const EventCard = ({
       <Typography
         sx={{
           mt: 1.25,
-          fontSize: 13,
+          fontSize: 14,
           color: "text.secondary",
           bgcolor: "action.hover",
           borderRadius: 2,

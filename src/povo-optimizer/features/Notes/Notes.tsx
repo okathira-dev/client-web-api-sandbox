@@ -10,7 +10,7 @@ export const Notes = () => (
       pt: 1.75,
       borderTop: 1,
       borderColor: "divider",
-      fontSize: 12.5,
+      fontSize: 14,
       color: "text.secondary",
       "& li": { mb: 0.5 },
     }}
@@ -35,7 +35,7 @@ export const Notes = () => (
         価格・ラインナップは変わることがあります。購入前に公式のトッピング一覧で確認してください。
       </li>
     </Box>
-    <Typography sx={{ mt: 1.5, fontSize: 12.5 }}>
+    <Typography sx={{ mt: 1.5, fontSize: 14 }}>
       出典（{CATALOG_CHECKED_ON} 確認）：
     </Typography>
     <Box component="ul" sx={{ pl: 2.5, m: 0 }}>

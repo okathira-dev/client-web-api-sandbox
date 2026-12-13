@@ -29,7 +29,7 @@ export const PrimeSettings = () => {
       <Typography id={primeLabelId} sx={{ fontWeight: 700, fontSize: 14 }}>
         Amazonプライム（1年間）も必要か
       </Typography>
-      <Typography sx={{ fontSize: 12.5, color: "text.secondary", mb: 1.5 }}>
+      <Typography sx={{ fontSize: 14, color: "text.secondary", mb: 1.5 }}>
         「必要」では、単独加入（年{formatYen(PRIME_STANDALONE_ANNUAL_JPY)}
         円）とプライム付きトッピングも含めた総額で比べます。プライム付きトッピングは
         買った日から365日たつまで買い直せないため、年1回だけ買うものとして扱います。
@@ -54,7 +54,7 @@ export const PrimeSettings = () => {
           >
             プライム付きトッピングの価格
           </Typography>
-          <Typography sx={{ fontSize: 12.5, color: "text.secondary", mb: 1 }}>
+          <Typography sx={{ fontSize: 14, color: "text.secondary", mb: 1 }}>
             現在は終了時期未定のキャンペーン価格（データ料金＋3,500円）です。
             終了後を見込むなら通常価格（データ料金＋5,900円）で計算できます。
           </Typography>

@@ -20,7 +20,7 @@ export const CustomToppings = () => {
   const removeTopping = useRemoveCustomTopping();
   return (
     <Box>
-      <Typography sx={{ fontSize: 12.5, color: "text.secondary", mb: 1.5 }}>
+      <Typography sx={{ fontSize: 14, color: "text.secondary", mb: 1.5 }}>
         一覧にないトッピング（期間限定など）を、容量・有効期間・金額を指定して比較に加えます。
         有効期間は「買った日から◯日間」か「毎月自動で買う」のどちらかで数えます。
         使い放題にすると容量は無制限として扱い、多く使う日の買い方の候補にもなります。

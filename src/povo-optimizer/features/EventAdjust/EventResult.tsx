@@ -141,7 +141,7 @@ export const EventResult = ({
           })}
         </RankList>
       </Box>
-      <Typography sx={{ mt: 1.5, fontSize: 12.5, color: "text.secondary" }}>
+      <Typography sx={{ mt: 1.5, fontSize: 14, color: "text.secondary" }}>
         ここでの金額は、計算を始める日から365日間に実際に払う額です（残りがなくなった時点で1回ずつ買い、有効期間は買った時刻から数え、
         毎月自動で買うものは毎月の更新日に買うとして計算）。「イベントなしなら」は、同じ買い方をイベントなしで使った場合の額です。
         結論とランキングの年平均は長く続けたときの1年あたりなので、ここでの額とは少しずれることがあります。
