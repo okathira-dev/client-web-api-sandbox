@@ -1,0 +1,1 @@
+export { CatalogTable } from "./CatalogTable";
