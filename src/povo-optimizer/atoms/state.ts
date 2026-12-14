@@ -6,6 +6,7 @@
  */
 
 import { atom, useAtomValue, useSetAtom } from "jotai";
+import { unwrap } from "jotai/utils";
 
 import {
   CATALOG_TOPPINGS,
@@ -19,7 +20,10 @@ import {
   CHART_SERIES_IDS,
   DEFAULT_AVG_MONTHLY_GB,
 } from "../consts/model";
-import { analyzeEvents } from "../domain/eventAnalysis";
+import {
+  finishEventAnalysis,
+  prepareEventAnalysis,
+} from "../domain/eventAnalysis";
 import {
   clampEventDays,
   clampEventTotalGb,
@@ -44,6 +48,7 @@ import {
 import type { BundlePricing, PlanContext, Topping } from "../domain/types";
 import { buildWinnerGrid } from "../domain/winnerGrid";
 import { isValidIsoDate, todayIso } from "../utils/date";
+import { searchComboInWorker } from "../workers/client";
 
 const avgMonthlyAtom = atom(DEFAULT_AVG_MONTHLY_GB);
 const primeRequiredAtom = atom(false);
@@ -226,12 +231,43 @@ const chartAtom = atom((get) => {
   };
 });
 
-const eventAnalysisAtom = atom((get) =>
-  analyzeEvents(
+const eventDraftAtom = atom((get) =>
+  prepareEventAnalysis(
     get(avgMonthlyAtom),
     get(eventsAtom),
     get(contextAtom),
     get(winnerAtom),
+    get(groupsAtom),
+  ),
+);
+
+// 併用案は打ち切らずに最安を探すので時間がかかることがある。別のスレッド（ワーカー）で探し、
+// 入力が変わったら前の探索は止める。探している間（null）は、併用案のない順位表を出す。
+// 探索に失敗したときも併用案のない順位表を出す（画面全体は止めない）。
+const comboSearchAtom = unwrap(
+  atom(async (get, { signal }) => {
+    try {
+      return await searchComboInWorker(
+        {
+          avgMonthly: get(avgMonthlyAtom),
+          events: get(eventsAtom),
+          ctx: get(contextAtom),
+          steadyWinner: get(winnerAtom),
+        },
+        signal,
+      );
+    } catch {
+      return { combo: null, nodesUsed: 0 };
+    }
+  }),
+  () => null,
+);
+
+const eventAnalysisAtom = atom((get) =>
+  finishEventAnalysis(
+    get(eventDraftAtom),
+    get(comboSearchAtom),
+    get(contextAtom),
     get(groupsAtom),
   ),
 );

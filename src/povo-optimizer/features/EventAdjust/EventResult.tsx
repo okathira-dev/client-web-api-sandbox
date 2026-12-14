@@ -1,4 +1,4 @@
-import { Box, Typography } from "@mui/material";
+import { Box, LinearProgress, Typography } from "@mui/material";
 
 import { RankList, RankRow } from "../../components/RankRow";
 import { StatGrid, StatTile } from "../../components/StatTile";
@@ -45,7 +45,8 @@ export const EventResult = ({
       </Typography>
     );
   }
-  const tentative = analysis.comboSearchTruncated;
+
+  const pending = analysis.comboPending;
 
   return (
     <Box sx={{ mt: 2.5 }}>
@@ -96,14 +97,24 @@ export const EventResult = ({
           ))}
         </Box>
       ) : null}
+      <Box role="status" aria-live="polite" sx={{ mt: 1.5 }}>
+        {pending ? (
+          <>
+            <Typography sx={{ fontSize: 14, color: "text.secondary" }}>
+              イベント分を別に買う組み合わせを計算しています…
+            </Typography>
+            <LinearProgress aria-hidden sx={{ mt: 0.75 }} />
+          </>
+        ) : null}
+      </Box>
       <Box sx={{ mt: 1.5 }}>
         <RankList label="イベントを入れた1年の買い方の順位">
           {rows.map((row, i) => {
             const cost = rowCost(row);
             const note =
               i === 0
-                ? tentative
-                  ? "暫定の最安（調べきれなかった組み合わせがあります）"
+                ? pending
+                  ? "いまの最安（イベント分を別に買う案を計算中）"
                   : "この1年の最安"
                 : `1位より ${formatYen(Math.round(cost) - Math.round(rowCost(best)))} 円高い`;
             if (row.kind === "combo") {

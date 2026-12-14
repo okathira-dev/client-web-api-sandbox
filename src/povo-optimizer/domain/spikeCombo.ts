@@ -12,7 +12,7 @@
  * 影響しないので、途中までのシミュレーションの状態を引き継ぐ。購入の代金は増える一方なので、
  * 「途中までの代金＋残りにかかる代金の下限」がそれまでの最安を超えた枝はその先を調べない。
  * 別の選び方で同じ状態（手持ちのバケットと、次の期間にかかる使い放題）に着いた枝は、この先の
- * 購入がすべて同じになるので、そこまでの代金・回数・量が劣る方を調べない。
+ * 購入がすべて同じになるので、順位表との重複を考慮しても上位になれない経路を省く。
  * 調べるのは上の候補の組み合わせで、それ以外の置き方（任意の日の組み合わせなど）は調べない。
  */
 
@@ -20,8 +20,11 @@ import {
   CAPACITY_EPSILON_GB,
   COMBO_DEDICATED_DENSE_COUNT,
   COMBO_UNLIMITED_DENSE_DAYS,
+  REACHED_STATE_LIMIT,
 } from "../consts/model";
+import { type CarryBound, createCarryBound } from "./carryBound";
 import { type ComboBound, futureCostLowerBound } from "./comboBound";
+import { type CreditBound, creditCostLowerBound } from "./creditBound";
 import type { BuiltDaily } from "./events";
 import {
   advanceSim,
@@ -36,6 +39,7 @@ import {
   scheduledOf,
   simulate,
   type UsageProfile,
+  type UsageSegment,
 } from "./simulate";
 import {
   compareRankKeys,
@@ -307,11 +311,13 @@ export type ComboSearch = {
   maxCost: number;
   /** ここまでに見つけた最安の案。 */
   incumbent: RankKey | null;
-  /** シミュレーションを進められる残りの回数（呼び出し側が元の買い方ごとに割り当てる）。 */
-  budget: number;
-  /** 回数の上限に達して、調べきれなかった組み合わせがあるか。 */
-  truncated: boolean;
+  /** 貪欲に最初の案を作るときだけ使う。 */
+  diveRemaining: number;
+  nodesUsed: number;
+  carry?: CarryBound;
   bound: ComboBound;
+  /** 元の買い方ごとの下限（補充の本数から見積もる）。 */
+  credit: CreditBound | null;
   /**
    * 順位表に既にある買い方と同じ中身（円で丸めた金額・回数・量が同じ）の案。別の行として出さないので、
    * 最安の案に採らず、その次に安い案を探す。
@@ -323,12 +329,14 @@ export const createComboSearch = (
   maxCost: number,
   bound: ComboBound,
   excluded: readonly RankKey[] = [],
+  credit: CreditBound | null = null,
 ): ComboSearch => ({
   maxCost,
   incumbent: null,
-  budget: 0,
-  truncated: false,
+  diveRemaining: 0,
+  nodesUsed: 0,
   bound,
+  credit,
   excluded,
 });
 
@@ -392,19 +400,13 @@ const planOf = (
 };
 
 /**
- * 同じ状態から先は同じ代金・回数・量が足されるので、a まで来た経路の方が b より最後まで下位にならないか。
- * 順位は円で丸めて比べるため、1円以上安いか、金額が同じで回数・量で勝つか、どれも劣らないときだけ認める。
+ * 代金・回数・量がすべて同じか（同じ先を足すと、除かれるかどうかも同じになる）。
+ * 容量は0.01GB単位なので、量は0.01GB単位で比べる（足し算の誤差で別の経路とみなさない）。
  */
-const dominates = (a: RankKey, b: RankKey) => {
-  const buys = a.buys - b.buys;
-  const gb = a.boughtGb - b.boughtGb;
-  if (a.cost <= b.cost - 1 + 1e-9) return true;
-  if (Math.abs(a.cost - b.cost) < 1e-9) {
-    if (buys < -1e-6) return true;
-    if (Math.abs(buys) <= 1e-6) return gb >= -1e-6;
-  }
-  return a.cost <= b.cost + 1e-9 && buys <= 1e-6 && gb >= -1e-6;
-};
+const sameTotals = (a: RankKey, b: RankKey) =>
+  a.cost === b.cost &&
+  a.buys === b.buys &&
+  Math.round(a.boughtGb * 100) === Math.round(b.boughtGb * 100);
 
 /** 期間に置く購入が同じ選び方を見分ける署名（次の期間にかかる使い放題の期限を含む）。 */
 const planSignature = (
@@ -418,33 +420,169 @@ const planSignature = (
 /**
  * 期間の終わりのシミュレーションの状態の署名。手持ちのバケット・次の期間にかかる使い放題の期限・
  * 案から除く条件（すべて吸収か、補充を買ったか、不足があるか）が同じなら、この先の購入は同じになる。
- * 残量と期限は小数6桁で比べる。
+ * 残量と期限は丸めずに比べる（丸めると、補充の要否が変わる差まで同じとみなしてしまう）。
  */
+/** 時刻 0 から x までの使用量（GB）を返す関数を作る。 */
+const cumulativeUsageOf = (profile: UsageProfile) => {
+  const { segments } = profile;
+  const sums = [0];
+  for (const segment of segments) {
+    sums.push(
+      (sums[sums.length - 1] as number) +
+        segment.rate * (segment.to - segment.from),
+    );
+  }
+  return (x: number) => {
+    const time = Math.min(Math.max(x, 0), profile.days);
+    let lo = 0;
+    let hi = segments.length;
+    // time を含む区間（from <= time の最後の区間）を二分探索で探す。
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if ((segments[mid] as UsageSegment).from <= time) lo = mid;
+      else hi = mid;
+    }
+    const segment = segments[lo];
+    if (!segment) return 0;
+    return (
+      (sums[lo] as number) +
+      segment.rate * (Math.min(time, segment.to) - segment.from)
+    );
+  };
+};
+
+/**
+ * 期限までに使い切れない分の余裕（GB）。残量が「期限までの使用量＋この値」以上のバケットは、
+ * 期限まで尽きないので、残量がいくつでもこの先の購入は同じになる。
+ */
+const SURPLUS_MARGIN_GB = 0.01;
+
 const stateSignature = (
   state: SimState,
   coveredUntil: number,
   end: number,
   allAbsorb: boolean,
+  usageUntil: (x: number) => number,
 ) => {
+  // 期限が同じとき、先に入れたロットから消費する。使い切り判定もロット単位なので並びを残す。
+  // 価格・容量・有効期間は持ち越しの見積もりにしか使わず、順位には関係しないので比べない。
+  const now = usageUntil(state.t);
   const lots = state.lots
-    .map(
-      (lot) =>
-        `${lot.expiry.toFixed(6)}:${lot.unlimited ? "u" : lot.remaining.toFixed(6)}:${lot.price}:${lot.capacityGb}:${lot.validity}`,
-    )
-    .sort()
+    .map((lot) => {
+      if (lot.unlimited) return `${lot.expiry}:u`;
+      const usable = usageUntil(lot.expiry) - now + SURPLUS_MARGIN_GB;
+      return `${lot.expiry}:${lot.remaining >= usable ? "full" : lot.remaining}`;
+    })
     .join(",");
-  const flags = [
-    allAbsorb,
-    state.result.fillBuys > 0,
-    state.result.shortageGb > CAPACITY_EPSILON_GB,
-  ]
+  const flags = [allAbsorb, state.result.fillBuys > 0]
     .map((flag) => (flag ? 1 : 0))
     .join("");
-  return `${coveredUntil > end ? coveredUntil : ""}|${flags}|${lots}`;
+  return `${state.t}:${state.segment}:${state.result.shortageGb}|${coveredUntil > end ? coveredUntil : ""}|${flags}|${lots}`;
+};
+
+/** 先行の使い放題で購入列の先頭が変わる場合も、下限表には全て含める。 */
+const carryGroupsOf = (
+  groups: readonly SpikeGroup[],
+  options: readonly SpikeOption[][],
+) => {
+  const expiries = new Set<number>();
+  return groups.map((group, g) => {
+    const list = options[g] ?? [];
+    const choices = list.map((o) => planOf(group, o, group.from).injections);
+    // 前の期間で購入し得る使い放題の期限だけを考える。
+    // 選ぶ日の先頭が同じなら、それ以降に置く購入列も同じになる。
+    for (const o of list) {
+      if (o.kind !== "unlimited") continue;
+      const firstDays = new Set<number>();
+      for (const expiry of expiries) {
+        if (expiry <= group.from || expiry > group.to) continue;
+        const first = o.days.find((day) => day >= expiry);
+        if (first !== undefined && first !== o.days[0]) firstDays.add(first);
+      }
+      for (const day of firstDays)
+        choices.push(planOf(group, o, day).injections);
+    }
+    for (const o of list) {
+      if (o.kind === "unlimited" && o.topping.period.days > 1)
+        for (const day of o.days) expiries.add(day + o.topping.period.days);
+    }
+    return { from: group.from, choices };
+  });
+};
+
+type Variant = {
+  c: number;
+  plan: ReturnType<typeof planOf>;
+  cost: number;
+  scheduled: ScheduledPurchase[];
+};
+
+/** 前の使い放題が切れる日が同じなら、この期間に置く購入列を再利用できる。 */
+const variantsOf = (
+  group: SpikeGroup,
+  list: readonly SpikeOption[],
+  coveredUntil: number,
+  end: number,
+  fixed: ScheduledPurchase[],
+  choice?: number,
+) => {
+  const candidates = isCoveredBy(group, coveredUntil)
+    ? [0]
+    : choice === undefined
+      ? Array.from(list.keys())
+      : [choice];
+  const seen = new Set<string>();
+  const variants: Variant[] = [];
+  for (const c of candidates) {
+    const option = list[c] as SpikeOption;
+    const plan = planOf(group, option, coveredUntil);
+    if (option.kind === "unlimited") {
+      const signature = planSignature(plan, end);
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+    }
+    variants.push({
+      c,
+      plan,
+      cost: costOf(plan.injections),
+      scheduled: [...fixed, ...plan.injections],
+    });
+  }
+  return variants;
+};
+
+/**
+ * 同じ状態に至る経路の上位を残し、既に上位がそろっている経路なら true を返す。
+ * 状態の数が REACHED_STATE_LIMIT に達したら新しい状態は記録しない（記録済みの状態との照合は続ける）。
+ * 記録しない経路も調べるので、結果は変わらない（メモリーを抑えるため）。
+ */
+const alreadyReached = (
+  reached: Map<string, RankKey[]>,
+  key: string,
+  state: SimState,
+  keep: number,
+) => {
+  const { cost, buys, boughtGb } = state.result;
+  const sofar = { cost, buys, boughtGb, order: 0 };
+  const kept = reached.get(key);
+  if (!kept) {
+    if (reached.size < REACHED_STATE_LIMIT) reached.set(key, [sofar]);
+    return false;
+  }
+  if (kept.some((other) => sameTotals(other, sofar))) return true;
+  if (
+    kept.length >= keep &&
+    compareRankKeys(kept[kept.length - 1] as RankKey, sofar) <= 0
+  )
+    return true;
+  kept.push(sofar);
+  kept.sort(compareRankKeys);
+  if (kept.length > keep) kept.pop();
+  return false;
 };
 
 export type ComboSearchMode =
-  /** 期間ごとに下限が最小の選び方だけをたどる（暫定の最安を早く作るため）。 */
+  /** 期間ごとに下限が最小の選び方だけをたどる（初期値を早く作るため）。 */
   | "dive"
   /** 分枝限定法で候補の組み合わせを全部調べる。 */
   | "full"
@@ -453,7 +591,7 @@ export type ComboSearchMode =
 
 /**
  * すべての期間で同じトッピングを「跳ねた日すべて／全本数」で置く選び方。トッピングごとに1通り。
- * 暫定の最安を作るのに使う。
+ * 初期値を作るのに使う。
  */
 export const uniformPathsOf = (
   options: readonly SpikeOption[][],
@@ -513,11 +651,33 @@ export const spikeComboFor = (
         : Number.POSITIVE_INFINITY,
     );
 
-  // 全部を調べるときは、期間ごとに着いた状態と、そこまでの代金・回数・量のうち最良のものを覚える。
-  // 1回の呼び出しの中だけで使う（打ち切られた探索の記録を、調べ直しに持ち越さない）。
-  // 劣る経路の先は、優る経路の先より必ず下位なので最安は変わらない。ただし優る経路の先が既にある買い方と
-  // 同じ中身（excluded）で除かれた場合、劣る経路の先にある次点は探さない。
-  const reached = mode === "full" ? new Map<string, RankKey>() : null;
+  // 全部を調べるときは、期間ごとに着いた状態と、そこまでの代金・回数・量の上位を覚える。
+  // 劣る経路の先は、優る経路の先より必ず下位になる。ただし優る経路の先が既にある買い方と同じ中身
+  // （excluded）で除かれると、劣る経路の先が次点になりうる。代金は整数・容量は0.01GB単位なので、
+  // 同じ先を足したとき1つの除く行に当たる経路は、代金・回数・量が違う経路のうち1本だけ。そこで状態ごとに、
+  // 中身の違う上位の経路を「除く行の数＋1」本まで残す（どの先を足しても、除かれない経路が1本は残る）。
+  const reached = mode === "full" ? new Map<string, RankKey[]>() : null;
+  const keep = search.excluded.length + 1;
+  const usageUntil = cumulativeUsageOf(profile);
+  const ceiling = Math.min(
+    search.maxCost,
+    search.incumbent?.cost ?? Number.POSITIVE_INFINITY,
+  );
+  if (reached && !search.carry && Number.isFinite(ceiling)) {
+    search.carry = createCarryBound(
+      carryGroupsOf(groups, options),
+      profile,
+      Math.ceil(ceiling),
+      search.bound.toppings.map((topping) => topping.price),
+    );
+  }
+  const prepare = reached ? search.carry?.(base.policy, limit()) : undefined;
+  const startCount = search.nodesUsed;
+  const variants = groups.map(() => new Map<number, Variant[]>());
+  const fixed = groups.map((group, g) =>
+    scheduledIn(group.from, ends[g] as number),
+  );
+  const fixedCosts = fixed.map(costOf);
 
   // 再帰の中で更新するので、入れ物に持つ。
   const result: {
@@ -549,73 +709,93 @@ export const spikeComboFor = (
       next: SimState;
       lowerBound: number;
     }[] = [];
-    // 前の期間の使い放題で覆われた期間には、別に買わない。買って安くなっても、それはイベントのためではなく
-    // 普段の購入の時期がずれた効果なので、「イベント分」として示すと誤解を招く。
-    const candidates = isCoveredBy(group, coveredUntil)
-      ? [0]
-      : typeof mode === "object"
-        ? [mode.path[g] ?? 0]
-        : Array.from(list.keys());
-    // 使い放題は、違う k でも実際に置く購入が同じになることがある（有効期間内の日や、前の期間の
-    // 使い放題で覆われた日には置かないため）。同じなら番号の小さい方だけを調べる。
-    const plannedSignatures = new Set<string>();
-    for (const c of candidates) {
-      const option = list[c] as SpikeOption;
-      const plan = planOf(group, option, coveredUntil);
-      if (option.kind === "unlimited") {
-        const signature = planSignature(plan, end);
-        if (plannedSignatures.has(signature)) continue;
-        plannedSignatures.add(signature);
-      }
+    const money =
+      limit() - state.result.cost - fixedAfter - (fixedCosts[g] ?? 0);
+    if (money < 0) return;
+    const visits = search.nodesUsed - startCount;
+    const affordable = prepare?.(g, state, money, visits);
+    if (affordable === false) return;
+    const cache = variants[g] as Map<number, Variant[]>;
+    const stamp = Math.max(group.from, coveredUntil);
+    let plansHere = cache.get(stamp);
+    if (!plansHere) {
+      plansHere = variantsOf(
+        group,
+        list,
+        coveredUntil,
+        end,
+        fixed[g] ?? [],
+        typeof mode === "object" ? (mode.path[g] ?? 0) : undefined,
+      );
+      cache.set(stamp, plansHere);
+    }
+    for (const { c, plan, cost, scheduled } of plansHere) {
+      if (cost > money) continue;
+      // 先行の使い放題で購入日が変わると、候補番号だけでは貢献を引けない。
       if (
-        Math.round(state.result.cost + costOf(plan.injections) + fixedAfter) >
-        limit()
-      ) {
+        affordable &&
+        coveredUntil <= group.from &&
+        !affordable(c, money - cost)
+      )
         continue;
+      if (mode === "dive") {
+        if (search.diveRemaining <= 0) break;
+        search.diveRemaining--;
       }
-      if (search.budget <= 0) {
-        if (mode === "full") search.truncated = true;
-        break;
-      }
-      search.budget -= 1;
+      if (reached) search.nodesUsed++;
       const next = cloneSimState(state);
       advanceSim(
         next,
         profile,
         {
-          scheduled: [...scheduledIn(group.from, end), ...plan.injections],
+          scheduled,
           fill,
         },
         end,
       );
-      // ここまでの代金＋残りの予定購入＋残りの期間に最低限かかる代金。この先の選び方でもこれより安くはならない。
-      const lowerBound =
-        next.result.cost +
-        fixedAfter +
-        futureCostLowerBound(search.bound, next, futureScheduled[g] ?? [], end);
-      if (Math.round(lowerBound) > limit()) continue;
-      if (reached) {
-        const key = stateSignature(
+      if (next.result.shortageGb > CAPACITY_EPSILON_GB) continue;
+      const paid = next.result.cost + fixedAfter;
+      if (Math.round(paid) > limit()) continue;
+      // 線形計画と補充本数の見積もりは探索順に使う。誤差で同額の枝を捨てない。
+      const estimate = mode === "dive" || (mode === "full" && visits < 9000);
+      let lowerBound = paid;
+      if (estimate)
+        lowerBound += futureCostLowerBound(
+          search.bound,
+          next,
+          futureScheduled[g] ?? [],
+          end,
+        );
+      if (mode === "dive" && search.credit) {
+        lowerBound = Math.max(
+          lowerBound,
+          paid +
+            creditCostLowerBound(
+              search.credit,
+              next,
+              futureScheduled[g] ?? [],
+              end,
+              g + 1,
+              fill,
+            ),
+        );
+      }
+      if (reached && !isLast) {
+        // 期間の番号を含める（違う時点の状態は、手持ちが同じでもこの先が違う）。
+        const key = `${g}|${stateSignature(
           next,
           plan.coveredUntil,
           end,
           c === 0 && choice.every((x) => x === 0),
-        );
-        const sofar: RankKey = {
-          cost: next.result.cost,
-          buys: next.result.buys,
-          boughtGb: next.result.boughtGb,
-          order: 0,
-        };
-        const previous = reached.get(key);
-        if (previous && dominates(previous, sofar)) continue;
-        reached.set(key, sofar);
+          usageUntil,
+        )}`;
+        if (alreadyReached(reached, key, next, keep)) continue;
       }
       children.push({ c, plan, next, lowerBound });
     }
     children.sort((a, b) => a.lowerBound - b.lowerBound || a.c - b.c);
-    for (const { c, plan, next, lowerBound } of children) {
-      if (Math.round(lowerBound) > limit()) break;
+    for (const { c, plan, next } of children) {
+      if (Math.round(next.result.cost + fixedAfter) > limit()) continue;
       const nextChoice = [...choice, c];
       const nextPlans = [
         ...plans,
@@ -709,7 +889,7 @@ export const spikeComboFor = (
 
 /**
  * 見つけた案から、1期間ずつ選び方を入れ替えて安くなる限り改善する（局所探索）。
- * 分枝限定法の前に暫定の最安を下げ、枝刈りを効きやすくするために使う。
+ * 分枝限定法の前に初期値を下げ、枝刈りを効きやすくするために使う。
  */
 export const improveCombo = (
   combo: SpikeCombo,
@@ -727,7 +907,7 @@ export const improveCombo = (
       for (let c = 0; c < list.length; c++) {
         if (c === current.choice[g]) continue;
         const path = current.choice.map((x, i) => (i === g ? c : x));
-        search.budget = groups.length;
+
         const next = spikeComboFor(
           current.base,
           profile,

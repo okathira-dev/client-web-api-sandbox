@@ -17,7 +17,7 @@ import { CAPACITY_EPSILON_GB } from "../consts/model";
 import type { RollingTopping } from "./types";
 
 /** 時刻の比較に使う誤差（日）。 */
-const TIME_EPSILON = 1e-9;
+export const TIME_EPSILON = 1e-9;
 
 /** [from, to) の間、1日あたり rate GB を使う。 */
 export type UsageSegment = { from: number; to: number; rate: number };

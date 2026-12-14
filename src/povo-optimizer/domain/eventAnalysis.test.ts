@@ -158,7 +158,6 @@ describe("突発専用プランの併用案", () => {
       "unlimited",
       "unlimited",
     ]);
-    expect(analysis.comboSearchTruncated).toBe(false);
   });
 
   test("使い放題は、普段より多く使う日の一部だけに置く案も比べる", () => {
@@ -247,7 +246,6 @@ describe("突発専用プランの併用案", () => {
       [extra("2026-12-02", 1, 40, "a"), extra("2026-12-04", 2, 60, "b")],
       ctx,
     );
-    expect(analysis.comboSearchTruncated).toBe(false);
     expect(yen(analysis.combo?.cost ?? 0)).toBe(13470);
     const methods = analysis.combo?.methods ?? [];
     expect(methods.map((m) => m.kind)).toEqual(["unlimited", "unlimited"]);
@@ -268,7 +266,6 @@ describe("突発専用プランの併用案", () => {
       [extra("2027-01-18", 1, 1, "a"), extra("2027-01-24", 3, 1, "b")],
       contextOf(),
     );
-    expect(analysis.comboSearchTruncated).toBe(false);
     expect(yen(analysis.combo?.cost ?? 0)).toBe(29900);
     const combo = analysis.combo;
     expect(
@@ -286,16 +283,35 @@ describe("突発専用プランの併用案", () => {
     ).toBe(false);
   });
 
-  test("イベントが12件あっても、上限の回数の中で調べ終える", () => {
-    // 29日おきに1〜3日・各+20GB。以前は上限に達して「暫定」の20,130円を出していた（最安は19,800円）。
+  test("12件のイベントで全期間の組み合わせの最安を求める", () => {
+    // 29日おきに1〜3日・各+20GB。以前は探索を途中で終え、20,130円を出していた（最安は19,800円）。
     const events = Array.from({ length: 12 }, (_, i) =>
       extra(isoDay(i * 29), [1, 3, 2][i % 3] as number, 20, `e${i}`),
     );
     const analysis = analyze(2.78, events, contextOf());
-    expect(analysis.comboSearchTruncated).toBe(false);
     expect(
       yen(rowCost(analysis.best as NonNullable<typeof analysis.best>)),
     ).toBe(19800);
+  }, 60_000);
+
+  test("違う時点で手持ちが同じになった経路を、同じ状態として捨てない", () => {
+    // 以前は、同じ状態の表の鍵に期間の番号がなく、別の時点で手持ちが同じになった経路を同じとみなして
+    // 安い案を捨て、24,670円を「調べ終えた最安」として出していた（最安は24,480円）。
+    const events = [
+      extra("2026-12-10", 14, 2, "a"),
+      extra("2027-01-23", 7, 30, "b"),
+      extra("2027-02-16", 7, 1, "c"),
+      extra("2027-03-19", 14, 2, "d"),
+      extra("2027-04-26", 14, 8, "e"),
+      extra("2027-05-28", 14, 15, "f"),
+      extra("2027-06-19", 14, 1, "g"),
+      extra("2027-07-04", 7, 15, "h"),
+    ];
+    const ctx = contextOf({
+      extraToppings: [custom("b5", 5, days(30), 600)],
+    });
+    const analysis = analyze(12.5, events, ctx);
+    expect(yen(analysis.combo?.cost ?? 0)).toBe(24480);
   }, 60_000);
 
   test.each([
@@ -313,6 +329,43 @@ describe("突発専用プランの併用案", () => {
       expectSameAsBruteForce(avg, events, ctx);
     },
   );
+
+  test("1円単位の補充、小数容量、次の期間にかかる使い放題でも総当たりと一致する", () => {
+    const ctx = contextOf({
+      primeRequired: true,
+      extraToppings: [
+        custom("fraction", 1.37, days(7), 107),
+        custom("long", Number.POSITIVE_INFINITY, days(4), 331),
+      ],
+    });
+    expectSameAsBruteForce(0.3, [extra(isoDay(1), 1, 0.5)], ctx);
+    expectSameAsBruteForce(
+      2.78,
+      [extra(isoDay(0), 1, 4), extra(isoDay(3), 2, 5)],
+      ctx,
+    );
+    expectSameAsBruteForce(
+      1,
+      [
+        extra(isoDay(0), 1, 1),
+        extra(isoDay(8), 1, 2),
+        extra(isoDay(364), 1, 1),
+      ],
+      ctx,
+    );
+  }, 60000);
+
+  test("年末の需要まで残る容量がある場合も、補充した案を残す", () => {
+    expectSameAsBruteForce(
+      0.3,
+      [
+        extra(isoDay(0), 1, 1),
+        extra(isoDay(10), 1, 2),
+        extra(isoDay(364), 1, 1),
+      ],
+      contextOf(),
+    );
+  }, 60000);
 
   test("乱数で作った入力でも、分枝限定法の結果が総当たりと一致する", () => {
     // 追加の使い放題（2〜4日間）・小容量のトッピング・プライム必要を混ぜ、イベントを置く。
@@ -431,19 +484,19 @@ const expectSameAsBruteForce = (
   ctx: PlanContext,
 ) => {
   const analysis = analyze(avg, events, ctx);
-  expect(analysis.comboSearchTruncated).toBe(false);
   const expected = bruteForceCombo(avg, events, ctx);
-  const found = analysis.combo ? comboKey(analysis.combo) : null;
-  expect(found && [yen(found.cost), found.buys, found.boughtGb]).toEqual(
-    expected && [yen(expected.cost), expected.buys, expected.boughtGb],
+  const found = analysis.combo;
+  expect(
+    found && [yen(found.cost), found.buys, found.boughtGb, found.order],
+  ).toEqual(
+    expected && [
+      yen(expected.cost),
+      expected.buys,
+      expected.boughtGb,
+      expected.order,
+    ],
   );
 };
-
-const comboKey = (combo: {
-  cost: number;
-  buys: number;
-  boughtGb: number;
-}): RankKey => ({ ...combo, order: 0 });
 
 /** 総当たりで使う期間ごとの選び方。 */
 type BruteOption =
@@ -584,5 +637,6 @@ const bruteForceCombo = (
     }
   };
   visit(0);
-  return best;
+  const last = shown[EVENT_RANKING_LIMIT - 1];
+  return best && last && compareRankKeys(best, last) >= 0 ? null : best;
 };

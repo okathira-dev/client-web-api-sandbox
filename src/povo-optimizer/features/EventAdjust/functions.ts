@@ -83,7 +83,7 @@ export const verdictOf = (
     analysis;
   if (!best) return null;
   const points: string[] = [];
-  const tentative = analysis.comboSearchTruncated ? "（暫定）" : "";
+  const pendingLabel = analysis.comboPending ? "（計算中）" : "";
   let headline: string;
 
   // イベントがないときの最安のまま使った場合との比較。
@@ -113,7 +113,7 @@ export const verdictOf = (
 
   if (best.kind === "combo") {
     const c = best.combo;
-    headline = `${tentative}イベント（${eventNames}）の日だけ別にトッピングを買い、ふだんは「${c.base.label}」を続けるのが、この1年の最安です。支払額は ${formatYen(c.cost)}円（ふだんの分 ${formatYen(c.cost - c.dedicatedCost)}円 ＋ イベント分 ${formatYen(c.dedicatedCost)}円）。`;
+    headline = `${pendingLabel}イベント（${eventNames}）の日だけ別にトッピングを買い、ふだんは「${c.base.label}」を続けるのが、この1年の最安です。支払額は ${formatYen(c.cost)}円（ふだんの分 ${formatYen(c.cost - c.dedicatedCost)}円 ＋ イベント分 ${formatYen(c.dedicatedCost)}円）。`;
     for (const method of c.methods) {
       points.push(describeMethod(method, horizonStart));
     }
@@ -123,7 +123,7 @@ export const verdictOf = (
     plainBestWithEvents &&
     samePurchases(best.evaluation, plainBestWithEvents)
   ) {
-    headline = `${tentative}イベント（${eventNames}）があっても、この1年の最安は「${plainBest.label}」のままです。`;
+    headline = `${pendingLabel}イベント（${eventNames}）があっても、この1年の最安は「${plainBest.label}」のままです。`;
     points.push(
       changeSentence(plainBest.annualCost, best.evaluation.annualCost),
     );
@@ -138,7 +138,7 @@ export const verdictOf = (
     }
   } else {
     const e: LiteralEvaluation = best.evaluation;
-    headline = `${tentative}イベント（${eventNames}）を入れると、この1年の最安は「${e.label}」に変わります。支払額は ${formatYen(e.annualCost)}円です。`;
+    headline = `${pendingLabel}イベント（${eventNames}）を入れると、この1年の最安は「${e.label}」に変わります。支払額は ${formatYen(e.annualCost)}円です。`;
     comparePlain(e.annualCost, e.sim.carryOverValue);
   }
 
@@ -156,9 +156,9 @@ export const verdictOf = (
     );
   }
 
-  if (analysis.comboSearchTruncated) {
+  if (analysis.comboPending) {
     points.push(
-      "イベントの期間が多いため、イベント分を別に買う組み合わせは計算量の上限まで調べた中での最安です。もっと安い組み合わせが残っている可能性があります。",
+      "イベント分を別に買う組み合わせを計算しています。終わると、最安や順位が変わることがあります。",
     );
   }
   return { headline, points };
