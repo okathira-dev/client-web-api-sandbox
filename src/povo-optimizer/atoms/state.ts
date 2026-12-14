@@ -21,6 +21,7 @@ import {
   DEFAULT_AVG_MONTHLY_GB,
 } from "../consts/model";
 import {
+  type ComboSearchResult,
   finishEventAnalysis,
   prepareEventAnalysis,
 } from "../domain/eventAnalysis";
@@ -243,23 +244,26 @@ const eventDraftAtom = atom((get) =>
 
 // 併用案は打ち切らずに最安を探すので時間がかかることがある。別のスレッド（ワーカー）で探し、
 // 入力が変わったら前の探索は止める。探している間（null）は、併用案のない順位表を出す。
-// 探索に失敗したときも併用案のない順位表を出す（画面全体は止めない）。
+// 探索に失敗したときは "failed" とし、併用案を含まない順位表であることを画面で示す（画面全体は止めない）。
 const comboSearchAtom = unwrap(
-  atom(async (get, { signal }) => {
-    try {
-      return await searchComboInWorker(
-        {
-          avgMonthly: get(avgMonthlyAtom),
-          events: get(eventsAtom),
-          ctx: get(contextAtom),
-          steadyWinner: get(winnerAtom),
-        },
-        signal,
-      );
-    } catch {
-      return { combo: null, nodesUsed: 0 };
-    }
-  }),
+  atom(
+    async (get, { signal }): Promise<ComboSearchResult | "failed" | null> => {
+      try {
+        return await searchComboInWorker(
+          {
+            avgMonthly: get(avgMonthlyAtom),
+            events: get(eventsAtom),
+            ctx: get(contextAtom),
+            steadyWinner: get(winnerAtom),
+          },
+          signal,
+        );
+      } catch {
+        // 入力が変わって止めた探索は、次の探索の結果を待つ（失敗ではない）。
+        return signal.aborted ? null : "failed";
+      }
+    },
+  ),
   () => null,
 );
 

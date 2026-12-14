@@ -73,6 +73,7 @@ describe("追加トッピングの検証", () => {
     ["10000000", true],
     ["10000001", false],
     ["100.4", false],
+    ["2.0000001", false],
     ["1,000", true],
     ["１０００", true],
   ] as const)("金額 %s 円：%s", (priceText, ok) => {

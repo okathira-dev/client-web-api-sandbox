@@ -28,6 +28,12 @@ export type CarryGroup = {
   from: number;
   /** 候補番号順の購入列。前の使い放題によって先頭が変わる場合の購入列は末尾に加える。 */
   choices: readonly Purchases[];
+  /**
+   * choices と同じ並び。その購入列だけで（補充なしで）年末まで賄える、最初の期間の番号。
+   * 期間 k の始めより前の使用量を別の手持ちで賄ったとして、k の始めから年末まで不足しなければ k 以下。
+   * どの期間からも賄えなければ Infinity。
+   */
+  covers?: readonly number[];
 };
 type Demand = {
   days: number;
@@ -35,7 +41,8 @@ type Demand = {
   margin: number;
   /** 容量 capacity のロットが時刻 a〜b の需要に使える量の上限（混合では頭打ちごとの重み付き和）。 */
   credit: (capacity: number, a: number, b: number) => number;
-  unit: (capacity: number, days: number) => number;
+  /** 時刻 from 以降に買う、有効期間 days 日・容量 capacity のロット1本が使える量の上限。 */
+  unit: (capacity: number, days: number, from: number) => number;
   fillAmount: (
     capacity: number,
     days: number,
@@ -53,7 +60,16 @@ type Row = Float64Array;
 type Item = { cost: number; supply: Row };
 type Table = { rows: Row[]; items: Item[]; start: number; minimum: Row };
 type Test = (candidate: number, money: number) => boolean;
-type Prepare = (g: number, state: SimState, money: number) => Test | false;
+/**
+ * reach は、補充をまだ買っていない状態で、手持ちだけで賄える最後の期間の始めの番号（なければ -1）。
+ * covers が reach 以下の購入列を置くと年末まで補充が起きないので、そういう購入列を除いた表で調べる。
+ */
+type Prepare = (
+  g: number,
+  state: SimState,
+  money: number,
+  reach: number,
+) => Test | false;
 /** 表1枚と、前の見直しからこの表を調べた状態の数（calls）・この表が落とした状態と候補の数（hits）。 */
 type Check = { check: Prepare; calls: number; hits: number };
 
@@ -62,8 +78,9 @@ const MAX_CELLS = 10_000;
 const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
 
 /**
- * 予算の表の刻み。価格の最大公約数の倍数にすると、価格を刻みで切り捨てても精度を失わない
- * （標準のトッピングだけなら10円）。どんな刻みでも切り捨てなので下限としては正しい。
+ * 予算の表の刻み。価格の最大公約数の倍数にする（標準のトッピングだけなら10円の倍数）。
+ * 刻みが最大公約数そのものなら価格を切り捨てても精度を失わないが、表の大きさの都合で刻みを広げると
+ * 価格も切り捨てられ（刻み20円なら390円は380円）、下限はゆるくなる。どんな刻みでも切り捨てなので下限としては正しい。
  */
 const stepOf = (limit: number, cells: number, prices: readonly number[]) => {
   const unit =
@@ -71,6 +88,24 @@ const stepOf = (limit: number, cells: number, prices: readonly number[]) => {
       .filter((price) => Number.isInteger(price) && price > 0)
       .reduce(gcd, 0) || 1;
   return unit * Math.max(1, Math.ceil(limit / (cells * unit)));
+};
+/**
+ * 補充を表の中で買う表の刻み。補充は何本も買うので、価格を刻みで切り捨てた分が本数だけ積み重なる。
+ * 最小の刻みの2倍までの中から、補充の価格の切り捨てが最も小さい刻み（同じなら細かい方）を選ぶ。
+ */
+const fillStepOf = (
+  limit: number,
+  cells: number,
+  prices: readonly number[],
+  fillPrice: number,
+) => {
+  const least = stepOf(limit, cells, prices);
+  const unit = stepOf(0, 1, prices);
+  let best = least;
+  for (let step = least; step <= 2 * least; step += unit) {
+    if (fillPrice % step < fillPrice % best) best = step;
+  }
+  return best;
 };
 // 詳細表1枚の主な配列を約32MB以内に収める目安。精度を落とす場合も支出を切り捨てる。
 const MAX_VALUES = 4_000_000;
@@ -91,7 +126,7 @@ const demandOf = (profile: UsageProfile, spec: CapSpec): Demand => {
       at: (t) => sum((d) => d.at(t)),
       margin: sum((d) => d.margin),
       credit: (capacity, a, b) => sum((d) => d.credit(capacity, a, b)),
-      unit: (capacity, n) => sum((d) => d.unit(capacity, n)),
+      unit: (capacity, n, from) => sum((d) => d.unit(capacity, n, from)),
       fillAmount: (capacity, n, start, end, cut) =>
         sum((d) => d.fillAmount(capacity, n, start, end, cut)),
     };
@@ -118,7 +153,18 @@ const demandOf = (profile: UsageProfile, spec: CapSpec): Demand => {
     at,
     margin,
     credit: (capacity, a, b) => Math.min(capacity, Math.max(0, at(b) - at(a))),
-    unit: (capacity, n) => Math.min(capacity, cap * n, total),
+    unit: (capacity, n, from) => {
+      // 有効期間中の需要は、開始時刻について整数時刻の間で線形なので、最大は整数時刻で取る
+      // （有効日数が整数のとき。addFill と同じ理由）。
+      let usage = Math.min(cap * n, total - at(from));
+      if (Number.isInteger(n) && Number.isInteger(from)) {
+        let most = 0;
+        for (let t = from; t < days; t++)
+          most = Math.max(most, at(t + n) - at(t));
+        usage = Math.min(usage, most);
+      }
+      return Math.min(capacity, usage);
+    },
     fillAmount: (capacity, n, start, end, cut) => {
       let usage = 0;
       for (let t = start; t <= end; t++)
@@ -286,10 +332,14 @@ const detailedTest = (
     1,
     Math.min(MAX_CELLS, Math.floor(MAX_VALUES / (groups.length * cuts.length))),
   );
-  const step = stepOf(limit, cells, [
-    ...prices,
-    ...(policy.fill ? [policy.fill.price] : []),
-  ]);
+  const step = policy.fill
+    ? fillStepOf(
+        limit,
+        cells,
+        [...prices, policy.fill.price],
+        policy.fill.price,
+      )
+    : stepOf(limit, cells, prices);
   if (policy.fill && policy.fill.price < step) return null;
   const size = 1 + Math.floor(limit / step);
   const tables = buildTables(groups, d, cuts, starts, size, step, policy.fill);
@@ -297,7 +347,7 @@ const detailedTest = (
     const ps = policy.scheduled.filter((p) => p.day >= group.from);
     return Float64Array.from(cuts, (t) => supplyOf(d, ps, t));
   });
-  return (g, state, money) => {
+  return (g, state, money, _reach) => {
     const { rows, start, items, minimum } = tables[g] as Table;
     const fixed = scheduled[g] as Row;
     const first = cuts[start] as number;
@@ -334,6 +384,9 @@ const detailedTest = (
   };
 };
 
+/** 手持ちだけで賄える範囲ごとの表（volumeTable）を、表1枚につき何行まで作るか（メモリーの目安）。 */
+const MAX_REACH_VALUES = 1_000_000;
+
 /** 元の買い方に依存しない表。補充は先にまとめて買ってもよいと緩和する。 */
 const volumeTable = (
   groups: readonly CarryGroup[],
@@ -346,35 +399,71 @@ const volumeTable = (
   const rows: Row[] = [];
   const amounts: number[][] = [];
   const usage: number[] = [];
-  let next = new Float64Array(size);
-  for (let g = groups.length - 1; g >= 0; g--) {
-    const group = groups[g] as CarryGroup;
-    const demand = d.at(groups[g + 1]?.from ?? d.days) - d.at(group.from);
-    usage[g] = demand;
-    rows[g] = next;
+  const itemsOf = groups.map((group) =>
+    group.choices
+      .map((ps, i) => ({
+        cost: priceOf(ps, step),
+        amount: supplyOf(d, ps, group.from),
+        cover: group.covers?.[i] ?? Number.POSITIVE_INFINITY,
+      }))
+      .sort((a, b) => a.cost - b.cost || b.amount - a.amount),
+  );
+  /** 期間 g の始めに必要な手持ち。next は次の期間の始めに必要な手持ち。cover が reach 以下の購入列は使わない。 */
+  const needOf = (g: number, next: Row, reach: number) => {
+    const demand = usage[g] as number;
     const current = new Float64Array(size).fill(Number.POSITIVE_INFINITY);
-    const items = group.choices.map((ps) => ({
-      cost: priceOf(ps, step),
-      amount: supplyOf(d, ps, group.from),
-    }));
-    amounts[g] = items.map((item) => item.amount);
     let max = -1;
-    for (const { cost, amount } of items.sort(
-      (a, b) => a.cost - b.cost || b.amount - a.amount,
-    )) {
-      if (amount <= max) continue;
+    for (const { cost, amount, cover } of itemsOf[g] as {
+      cost: number;
+      amount: number;
+      cover: number;
+    }[]) {
+      if (amount <= max || cover <= reach) continue;
       max = amount;
       for (let b = cost; b < size; b++) {
         const need = Math.max(0, (next[b - cost] as number) + demand - amount);
         if (need < (current[b] as number)) current[b] = need;
       }
     }
-    next = current;
+    return current;
+  };
+  let next = new Float64Array(size);
+  for (let g = groups.length - 1; g >= 0; g--) {
+    const group = groups[g] as CarryGroup;
+    usage[g] = d.at(groups[g + 1]?.from ?? d.days) - d.at(group.from);
+    rows[g] = next;
+    amounts[g] = group.choices.map((ps) => supplyOf(d, ps, group.from));
+    next = needOf(g, next, -1);
   }
+  // reach ごとの表。期間 reach より後は除く購入列がないので、元の表と同じ行を使う。
+  const restricted = new Map<number, Row[]>();
+  let rowsLeft = Math.floor(MAX_REACH_VALUES / size);
+  const hasCovers = groups.map((group) =>
+    (group.covers ?? []).some((cover) => Number.isFinite(cover)),
+  );
+  const rowsFor = (g: number, reach: number): Row => {
+    // 除く購入列が期間 g+1〜reach にないなら、元の表と同じ。
+    let top = Math.min(reach, groups.length - 1);
+    while (top > g && !hasCovers[top]) top--;
+    if (top <= g) return rows[g] as Row;
+    let table = restricted.get(top);
+    if (!table) {
+      if (rowsLeft < top) return rows[g] as Row;
+      rowsLeft -= top;
+      table = [];
+      table[top] = rows[top] as Row;
+      for (let h = top; h > 0; h--)
+        table[h - 1] = needOf(h, table[h] as Row, top);
+      restricted.set(top, table);
+    }
+    return table[g] as Row;
+  };
   return (policy: SimPolicy): Prepare => {
     const fill = policy.fill;
     const price = fill ? Math.floor(fill.price / step) : size;
-    const unit = fill ? d.unit(fill.capacityGb, fill.period.days) : 0;
+    const units = groups.map(({ from }) =>
+      fill ? d.unit(fill.capacityGb, fill.period.days, from) : 0,
+    );
     const scheduled = groups.map(({ from }) =>
       supplyOf(
         d,
@@ -382,7 +471,7 @@ const volumeTable = (
         from,
       ),
     );
-    return (g, state) => {
+    return (g, state, _money, reach) => {
       const mandatory =
         !policy.scheduled.length && !state.result.fillBuys ? 1 : 0;
       const available =
@@ -390,14 +479,16 @@ const volumeTable = (
         heldAt(d, state, (groups[g] as CarryGroup).from) +
         d.margin -
         (usage[g] as number);
-      const row = rows[g] as Row;
+      const row = reach > g ? rowsFor(g, reach) : (rows[g] as Row);
       const credit = amounts[g] as number[];
+      const unit = units[g] as number;
       return (c, left) => {
-        const b = Math.floor(left / step);
-        if (!price || b >= size) return true;
+        if (!fill || !price || Math.floor(left / step) >= size) return true;
         const held = available + (credit[c] as number);
-        for (let n = mandatory; n * price <= b; n++) {
-          if ((row[b - n * price] as number) <= held + n * unit) return true;
+        // 補充の代金は円のまま引く（刻みで切り捨てると、本数が多いほど下限が緩む）。
+        for (let n = mandatory; n * fill.price <= left; n++) {
+          const b = Math.floor((left - n * fill.price) / step);
+          if ((row[b] as number) <= held + n * unit) return true;
         }
         return false;
       };
@@ -475,6 +566,7 @@ export const createCarryBound = (
       state: SimState,
       money: number,
       visited: number,
+      reach = -1,
     ): Test | false => {
       const from = (groups[g] as CarryGroup).from;
       // 年末まで残る1本だけで全需要を賄える。追加購入しても補充は発生しないので、
@@ -523,14 +615,17 @@ export const createCarryBound = (
       const tests: { entry: Check; test: Test }[] = [];
       for (const entry of checks) {
         entry.calls++;
-        const test = entry.check(g, state, money);
+        const test = entry.check(g, state, money, reach);
         if (!test) {
           entry.hits++;
           return false;
         }
         tests.push({ entry, test });
       }
+      const covers = reach >= g ? (groups[g] as CarryGroup).covers : undefined;
       return (candidate, left) => {
+        // この購入列と手持ちだけで年末まで賄えるので、補充が起きない。
+        if (covers && (covers[candidate] as number) <= reach) return false;
         for (const { entry, test } of tests) {
           if (!test(candidate, left)) {
             entry.hits++;

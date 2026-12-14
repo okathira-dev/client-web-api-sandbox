@@ -81,12 +81,15 @@ export const validateCustomTopping = (
     }
   }
 
-  const price = parseInRange(
+  // 探索の下限は金額が整数円である前提で切り捨てるので、誤差の範囲で整数に近い値（2.0000001 など）も受け付けない。
+  const parsedPrice = parseInRange(
     draft.priceText,
     CUSTOM_PRICE_MIN_JPY,
     CUSTOM_PRICE_MAX_JPY,
     1,
   );
+  const price =
+    parsedPrice !== null && Number.isInteger(parsedPrice) ? parsedPrice : null;
   if (price === null) {
     errors.price = `${formatLimit(CUSTOM_PRICE_MIN_JPY)}〜${formatLimit(CUSTOM_PRICE_MAX_JPY)}円の整数で入力してください`;
   }

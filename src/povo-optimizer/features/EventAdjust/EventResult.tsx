@@ -46,7 +46,8 @@ export const EventResult = ({
     );
   }
 
-  const pending = analysis.comboPending;
+  const pending = analysis.comboStatus === "pending";
+  const failed = analysis.comboStatus === "failed";
 
   return (
     <Box sx={{ mt: 2.5 }}>
@@ -115,7 +116,9 @@ export const EventResult = ({
               i === 0
                 ? pending
                   ? "いまの最安（イベント分を別に買う案を計算中）"
-                  : "この1年の最安"
+                  : failed
+                    ? "イベント分を別に買う案を除いた最安"
+                    : "この1年の最安"
                 : `1位より ${formatYen(Math.round(cost) - Math.round(rowCost(best)))} 円高い`;
             if (row.kind === "combo") {
               const c = row.combo;

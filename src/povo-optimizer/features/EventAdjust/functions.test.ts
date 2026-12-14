@@ -1,5 +1,9 @@
 import { contextOf } from "../../domain/__fixtures__/context";
-import { analyzeEvents } from "../../domain/eventAnalysis";
+import {
+  analyzeEvents,
+  finishEventAnalysis,
+  prepareEventAnalysis,
+} from "../../domain/eventAnalysis";
 import type { UsageEvent } from "../../domain/events";
 import { createSteadyEvaluator } from "../../domain/strategies";
 import { describeMethod, verdictOf } from "./functions";
@@ -90,6 +94,33 @@ describe("イベントを入れた1年の判定文", () => {
       ),
     ).toBe(
       "12/3（普段より 30 GB 多い）：前のイベントで買った使い放題の有効期間内",
+    );
+  });
+
+  test("併用案の探索に失敗したら、併用案を除いた順位であることを示す", () => {
+    // 月5GB・初日に+50GB。併用案（13,920円）を除くと、最安は21,600円の買い方になる。
+    const ctx = contextOf();
+    const avg = 5;
+    const events = [event("2026-12-01", 1, 50)];
+    const winner = createSteadyEvaluator(ctx)(avg)[0] ?? null;
+    const full = analyzeEvents(avg, events, ctx, winner);
+    expect(full.comboStatus).toBe("done");
+    expect(full.best?.kind === "combo" && full.best.combo.cost).toBe(13920);
+
+    const failed = finishEventAnalysis(
+      prepareEventAnalysis(avg, events, ctx, winner),
+      "failed",
+      ctx,
+    );
+    expect(failed.comboStatus).toBe("failed");
+    expect(failed.combo).toBeNull();
+    expect(
+      failed.best?.kind === "strategy" && failed.best.evaluation.annualCost,
+    ).toBe(21600);
+    const verdict = verdictOf(failed, "旅行", ctx.horizonStart);
+    expect(verdict?.headline.startsWith("（別に買う案を除く）")).toBe(true);
+    expect(verdict?.points.at(-1)).toBe(
+      "イベント分を別に買う組み合わせを計算できませんでした。その案を含めると、もっと安くなることがあります。",
     );
   });
 });

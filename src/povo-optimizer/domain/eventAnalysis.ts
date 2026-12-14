@@ -73,8 +73,11 @@ export type EventAnalysis = {
   /** plainBest と同じ買い方を、イベント込みで回した実額。 */
   plainBestWithEvents: LiteralEvaluation | null;
 
-  /** 別に買う案をまだ探している途中か（画面では探索を別のスレッドで行う）。 */
-  comboPending: boolean;
+  /**
+   * 別に買う案の探索の状態（画面では探索を別のスレッドで行う）。
+   * pending は探している途中、failed は探索に失敗して併用案を含まない順位表を出している状態。
+   */
+  comboStatus: "pending" | "failed" | "done";
   /** 全探索で使った回数（計測用）。 */
   nodesUsed: number;
 };
@@ -253,6 +256,44 @@ export const searchEventCombo = (
       for (const path of peakPathsOf(spikeGroups, options)) tryPath(path);
     }
   }
+  // 長い期間が続くときは、年の初めに大容量を置き、年末側から使い放題を増やした案も試す。
+  if (
+    spikeGroups.length >= 8 &&
+    spikeGroups.every((g) => g.daysWithExcess >= 10)
+  ) {
+    const full = options.map((list) =>
+      list.findIndex((o) => o.kind === "unlimited" && o.full),
+    );
+    for (const base of bases) {
+      if (
+        base.policy.scheduled.length ||
+        !base.policy.fill ||
+        base.policy.fill.price > 1500
+      )
+        continue;
+      for (let j = 0; j < 2; j++) {
+        const large =
+          options[j]?.findIndex(
+            (o) => o.kind === "bucket" && o.topping.capacityGb >= 1000,
+          ) ?? -1;
+        if (large < 0 || full.some((x) => x < 0)) continue;
+        for (let k = options.length - 1; k > j; k--) {
+          for (const [c, o] of (options[k] ?? []).entries()) {
+            if (o.kind !== "unlimited") continue;
+            const path = full.map((x, i) =>
+              i === j ? large : i === k ? c : i < j || i > k ? x : 0,
+            );
+            combo = betterCombo(
+              combo,
+              spikeComboFor(base, profile, spikeGroups, options, search, {
+                path,
+              }),
+            );
+          }
+        }
+      }
+    }
+  }
   // 上の試行で得た最安を上限に、全ての元の買い方で同額を含めて調べる。
   // 最安の案が後ろの元の買い方にあると、前の元の買い方を緩い上限のまま調べ尽くすことになる。
   // そこで先に回数を限って全部を下見し、途中でやめた元の買い方だけ、下がった上限で初めから調べ直す。
@@ -279,13 +320,14 @@ export const searchEventCombo = (
 /** 併用案を順位表に入れて、表示する結果を作る。 */
 export const finishEventAnalysis = (
   draft: EventAnalysisDraft,
-  /** 探索の結果。まだ探している途中なら null（併用案のない順位表を作る）。 */
-  found: ComboSearchResult | null,
+  /** 探索の結果。探している途中なら null、失敗したら "failed"（どちらも併用案のない順位表を作る）。 */
+  found: ComboSearchResult | "failed" | null,
   ctx: PlanContext,
   groups: readonly StrategyGroup[] = buildStrategyGroups(ctx),
 ): EventAnalysis => {
   const { ranked, normalProfile } = draft;
-  let combo = found?.combo ?? null;
+  const result = found === "failed" ? null : found;
+  let combo = result?.combo ?? null;
   const rows: EventRow[] = ranked
     .slice(0, EVENT_RANKING_LIMIT)
     .map((evaluation) => ({ kind: "strategy", evaluation, normalCost: null }));
@@ -316,8 +358,9 @@ export const finishEventAnalysis = (
     plainBest: draft.plainBest,
     plainBestWithEvents: draft.plainBestWithEvents,
 
-    comboPending: found === null,
-    nodesUsed: found?.nodesUsed ?? 0,
+    comboStatus:
+      found === "failed" ? "failed" : found === null ? "pending" : "done",
+    nodesUsed: result?.nodesUsed ?? 0,
   };
 };
 
