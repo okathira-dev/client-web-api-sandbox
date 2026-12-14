@@ -62,6 +62,11 @@ export const EVENT_RANKING_LIMIT = 6;
 export const REACHED_STATE_LIMIT = 1_000_000;
 /** 探索の前に、元にする買い方ごとに貪欲に1通りだけたどるときの回数の上限。 */
 export const COMBO_DIVE_NODE_BUDGET = 2_000;
+/**
+ * 全探索の前に、元にする買い方ごとの回数をこの上限で限って下見する（上限1つにつき1回り）。
+ * 途中でやめた元の買い方は、最後に回数を限らずに初めから調べ直すので、結果の順位は変わらない。
+ */
+export const COMBO_PREVIEW_VISIT_LIMITS: readonly number[] = [3_000];
 /** 探索の前に、見つけた案を1期間ずつ入れ替えて改善する回数。 */
 export const COMBO_IMPROVE_PASSES = 3;
 /**

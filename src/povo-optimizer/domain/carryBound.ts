@@ -9,6 +9,10 @@
  *
  * まず期間だけで区切り、補充はいつでも使えるものとする。探索が長引く場合に限り、
  * 補充の有効期間を考慮し、イベントのない日にも区切りを入れた表を追加する。
+ *
+ * 頭打ちの値ごとの表は、それぞれに都合のよい別の買い方で最小を取るので緩い。同じ買い方が
+ * どの頭打ちでも賄える必要があるので、頭打ちごとの需要の重み付き和（重みは0以上）でも賄える。
+ * 貢献も頭打ちごとの上限の重み付き和で見積もり、この和の表も加える。
  */
 import { CAPACITY_EPSILON_GB } from "../consts/model";
 import {
@@ -25,12 +29,33 @@ export type CarryGroup = {
   /** 候補番号順の購入列。前の使い放題によって先頭が変わる場合の購入列は末尾に加える。 */
   choices: readonly Purchases[];
 };
-type Demand = { days: number; at: (time: number) => number; margin: number };
+type Demand = {
+  days: number;
+  at: (time: number) => number;
+  margin: number;
+  /** 容量 capacity のロットが時刻 a〜b の需要に使える量の上限（混合では頭打ちごとの重み付き和）。 */
+  credit: (capacity: number, a: number, b: number) => number;
+  unit: (capacity: number, days: number) => number;
+  fillAmount: (
+    capacity: number,
+    days: number,
+    start: number,
+    end: number,
+    cut: number,
+  ) => number;
+};
+/**
+ * 日量の頭打ち。数のときはその値で頭打ちにした需要。[頭打ち, 重み] の並びのときは、それぞれで
+ * 頭打ちにした需要の重み付き和（どの頭打ちでも賄える買い方は、重み付き和でも賄えるので必要条件）。
+ */
+type CapSpec = number | readonly (readonly [number, number])[];
 type Row = Float64Array;
 type Item = { cost: number; supply: Row };
 type Table = { rows: Row[]; items: Item[]; start: number; minimum: Row };
 type Test = (candidate: number, money: number) => boolean;
 type Prepare = (g: number, state: SimState, money: number) => Test | false;
+/** 表1枚と、前の見直しからこの表を調べた状態の数（calls）・この表が落とした状態と候補の数（hits）。 */
+type Check = { check: Prepare; calls: number; hits: number };
 
 const MAX_CELLS = 10_000;
 
@@ -49,8 +74,29 @@ const stepOf = (limit: number, cells: number, prices: readonly number[]) => {
 };
 // 詳細表1枚の主な配列を約32MB以内に収める目安。精度を落とす場合も支出を切り捨てる。
 const MAX_VALUES = 4_000_000;
+/**
+ * 表の効き目を見直す間隔（調べた状態の数）。表は前から順に調べるので、hits は「前の表がどれも
+ * 通したものを、この表が落とした回数」になる。間隔の間に1回も落とさなかった表は、その元の買い方の
+ * 探索では外し、残りはよく落とす順に並べ直す。どの表を外しても下限としては正しく、変わるのは速さだけ。
+ */
+const CHECK_REVIEW_INTERVAL = 16_384;
 
-const demandOf = (profile: UsageProfile, cap: number): Demand => {
+const demandOf = (profile: UsageProfile, spec: CapSpec): Demand => {
+  if (typeof spec !== "number") {
+    const parts = spec.map(([cap, w]) => ({ w, d: demandOf(profile, cap) }));
+    const sum = (f: (d: Demand) => number) =>
+      parts.reduce((v, p) => v + p.w * f(p.d), 0);
+    return {
+      days: profile.days,
+      at: (t) => sum((d) => d.at(t)),
+      margin: sum((d) => d.margin),
+      credit: (capacity, a, b) => sum((d) => d.credit(capacity, a, b)),
+      unit: (capacity, n) => sum((d) => d.unit(capacity, n)),
+      fillAmount: (capacity, n, start, end, cut) =>
+        sum((d) => d.fillAmount(capacity, n, start, end, cut)),
+    };
+  }
+  const cap = spec;
   const { days } = profile;
   const rates = new Float64Array(days);
   for (const segment of profile.segments)
@@ -67,14 +113,29 @@ const demandOf = (profile: UsageProfile, cap: number): Demand => {
   // 日付・区間の境界で前後 TIME_EPSILON 日を使わない場合と、許容する不足分を
   // 下限から差し引く。各日につき始端と終端の両方を見込み、積算の丸めにも余裕を取る。
   const margin = 16 * (TIME_EPSILON * total + days * CAPACITY_EPSILON_GB);
-  return { days, at, margin };
+  return {
+    days,
+    at,
+    margin,
+    credit: (capacity, a, b) => Math.min(capacity, Math.max(0, at(b) - at(a))),
+    unit: (capacity, n) => Math.min(capacity, cap * n, total),
+    fillAmount: (capacity, n, start, end, cut) => {
+      let usage = 0;
+      for (let t = start; t <= end; t++)
+        usage = Math.max(usage, at(t + n) - at(Math.max(t, cut)));
+      return Math.min(usage, capacity);
+    },
+  };
 };
 
 const supplyOf = (d: Demand, ps: Purchases, t: number) => {
   let amount = 0;
   for (const p of ps) {
-    const usage = d.at(p.expiryDay) - d.at(Math.max(t, p.day));
-    if (usage > 0) amount += Math.min(p.capacityGb * (p.count ?? 1), usage);
+    amount += d.credit(
+      p.capacityGb * (p.count ?? 1),
+      Math.max(t, p.day),
+      p.expiryDay,
+    );
   }
   return amount;
 };
@@ -82,8 +143,7 @@ const supplyOf = (d: Demand, ps: Purchases, t: number) => {
 const heldAt = (d: Demand, state: SimState, t: number) => {
   let amount = 0;
   for (const lot of state.lots) {
-    if (lot.expiry > t)
-      amount += Math.min(lot.remaining, d.at(lot.expiry) - d.at(t));
+    if (lot.expiry > t) amount += d.credit(lot.remaining, t, lot.expiry);
   }
   return amount;
 };
@@ -122,14 +182,13 @@ const addFill = (
   for (let k = cuts.length - 1; k >= j; k--) {
     const cut = cuts[k] as number;
     if (cut >= end + fill.period.days) continue;
-    let usage = 0;
-    for (let t = start; t <= end; t++) {
-      usage = Math.max(
-        usage,
-        d.at(t + fill.period.days) - d.at(Math.max(t, cut)),
-      );
-    }
-    const amount = Math.min(usage, fill.capacityGb);
+    const amount = d.fillAmount(
+      fill.capacityGb,
+      fill.period.days,
+      start,
+      end,
+      cut,
+    );
     const row = (rows[k] as Row).slice();
     const later = rows[k + 1];
     for (let b = price; b < row.length; b++) {
@@ -217,7 +276,7 @@ const detailedTest = (
   profile: UsageProfile,
   policy: SimPolicy,
   limit: number,
-  cap: number,
+  cap: CapSpec,
   prices: readonly number[],
 ): Prepare | null => {
   const d = demandOf(profile, cap);
@@ -250,7 +309,6 @@ const detailedTest = (
     // 期限より後の区切りにこのロットを加える必要はない。
     const supply = fixed.slice();
     for (const lot of state.lots) {
-      const end = d.at(lot.expiry);
       for (
         let k = start;
         k < cuts.length && (cuts[k] as number) < lot.expiry;
@@ -258,7 +316,7 @@ const detailedTest = (
       ) {
         supply[k] =
           (supply[k] as number) +
-          Math.min(lot.remaining, end - d.at(cuts[k] as number));
+          d.credit(lot.remaining, cuts[k] as number, lot.expiry);
       }
     }
     return (c, left) => {
@@ -282,7 +340,7 @@ const volumeTable = (
   profile: UsageProfile,
   step: number,
   size: number,
-  cap: number,
+  cap: CapSpec,
 ) => {
   const d = demandOf(profile, cap);
   const rows: Row[] = [];
@@ -316,9 +374,7 @@ const volumeTable = (
   return (policy: SimPolicy): Prepare => {
     const fill = policy.fill;
     const price = fill ? Math.floor(fill.price / step) : size;
-    const unit = fill
-      ? Math.min(fill.capacityGb, cap * fill.period.days, d.at(d.days))
-      : 0;
+    const unit = fill ? d.unit(fill.capacityGb, fill.period.days) : 0;
     const scheduled = groups.map(({ from }) =>
       supplyOf(
         d,
@@ -349,7 +405,10 @@ const volumeTable = (
   };
 };
 
-const levels = [
+/** 量と時間の重み付き和の表で、時間の側に掛ける相対の重み。 */
+const MIX_WEIGHTS = [1, 0.3, 3];
+
+const levels: { after: number; cap: CapSpec }[] = [
   { after: 100, cap: Number.POSITIVE_INFINITY },
   { after: 3000, cap: 1 },
   { after: 9000, cap: 3 },
@@ -381,12 +440,35 @@ export const createCarryBound = (
     Math.max(3, low),
     Math.max(10, low),
   ]);
-  const shared = Array.from(caps, (cap) =>
+  // 量（頭打ちなし）と時間（最小日量で頭打ち）を別々に見ると、それぞれに強い別の買い方を選べてしまう。
+  // 同じ買い方が両方を満たす必要があるので、重み付き和の表も足す（ラグランジュ緩和）。
+  // 重みは、時間の需要の合計が量の需要の合計の k 倍になる値。
+  const ratio =
+    demandOf(profile, Number.POSITIVE_INFINITY).at(profile.days) /
+    Math.max(1e-9, demandOf(profile, low).at(profile.days));
+  const mixes: CapSpec[] = MIX_WEIGHTS.map(
+    (k) =>
+      [
+        [Number.POSITIVE_INFINITY, 1],
+        [low, k * ratio],
+      ] as const,
+  );
+  const shared = Array.from([...caps, ...mixes] as CapSpec[], (cap) =>
     volumeTable(groups, profile, step, size, cap),
   );
   const demand = demandOf(profile, Number.POSITIVE_INFINITY);
+  // 詳細表を作る時期（探索が長引いたときだけ作る）。
+  const stages = [
+    ...levels,
+    ...mixes.map((cap, i) => ({ after: i === 0 ? 100 : 3000, cap })),
+  ].sort((a, b) => a.after - b.after);
   return (policy: SimPolicy, baseLimit: number) => {
-    const checks = shared.map((make) => make(policy));
+    const checks: Check[] = shared.map((make) => ({
+      check: make(policy),
+      calls: 0,
+      hits: 0,
+    }));
+    let sinceReview = 0;
     let level = 0;
     return (
       g: number,
@@ -408,7 +490,7 @@ export const createCarryBound = (
         )
       )
         return false;
-      const stage = levels[level];
+      const stage = stages[level];
       if (stage && visited >= stage.after) {
         level++;
         const test = detailedTest(
@@ -419,16 +501,42 @@ export const createCarryBound = (
           stage.cap,
           allPrices,
         );
-        if (test) checks.unshift(test);
+        if (test) checks.unshift({ check: test, calls: 0, hits: 0 });
       }
-      const tests: Test[] = [];
-      for (const check of checks) {
-        const test = check(g, state, money);
-        if (!test) return false;
-        tests.push(test);
+      if (++sinceReview >= CHECK_REVIEW_INTERVAL) {
+        sinceReview = 0;
+        for (let i = checks.length - 1; i >= 0; i--) {
+          const entry = checks[i] as Check;
+          // ほとんど調べていない表（前の表が先に落とす、作ったばかり）は判断しない。
+          if (entry.calls >= CHECK_REVIEW_INTERVAL / 2 && entry.hits === 0)
+            checks.splice(i, 1);
+        }
+        checks.sort(
+          (a, b) =>
+            b.hits / Math.max(1, b.calls) - a.hits / Math.max(1, a.calls),
+        );
+        for (const entry of checks) {
+          entry.calls = 0;
+          entry.hits = 0;
+        }
+      }
+      const tests: { entry: Check; test: Test }[] = [];
+      for (const entry of checks) {
+        entry.calls++;
+        const test = entry.check(g, state, money);
+        if (!test) {
+          entry.hits++;
+          return false;
+        }
+        tests.push({ entry, test });
       }
       return (candidate, left) => {
-        for (const test of tests) if (!test(candidate, left)) return false;
+        for (const { entry, test } of tests) {
+          if (!test(candidate, left)) {
+            entry.hits++;
+            return false;
+          }
+        }
         return true;
       };
     };

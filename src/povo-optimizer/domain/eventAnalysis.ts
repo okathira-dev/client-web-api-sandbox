@@ -6,6 +6,7 @@
 import {
   COMBO_DIVE_NODE_BUDGET,
   COMBO_IMPROVE_PASSES,
+  COMBO_PREVIEW_VISIT_LIMITS,
   EVENT_RANKING_LIMIT,
 } from "../consts/model";
 import { createComboBound } from "./comboBound";
@@ -253,12 +254,25 @@ export const searchEventCombo = (
     }
   }
   // 上の試行で得た最安を上限に、全ての元の買い方で同額を含めて調べる。
-  for (const base of bases) {
-    combo = betterCombo(
-      combo,
-      spikeComboFor(base, profile, spikeGroups, options, search),
-    );
+  // 最安の案が後ろの元の買い方にあると、前の元の買い方を緩い上限のまま調べ尽くすことになる。
+  // そこで先に回数を限って全部を下見し、途中でやめた元の買い方だけ、下がった上限で初めから調べ直す。
+  // 最後の回は回数を限らないので、結果は限らないときと同じ順位になる。
+  let pending = bases;
+  for (const visitLimit of [...COMBO_PREVIEW_VISIT_LIMITS, undefined]) {
+    const unfinished: typeof bases = [];
+    for (const base of pending) {
+      search.visitLimit = visitLimit;
+      search.interrupted = false;
+      combo = betterCombo(
+        combo,
+        spikeComboFor(base, profile, spikeGroups, options, search),
+      );
+      if (search.interrupted) unfinished.push(base);
+    }
+    pending = unfinished;
   }
+  search.visitLimit = undefined;
+  search.interrupted = false;
   return { combo, nodesUsed: search.nodesUsed };
 };
 

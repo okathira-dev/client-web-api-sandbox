@@ -323,6 +323,12 @@ export type ComboSearch = {
    * 最安の案に採らず、その次に安い案を探す。
    */
   excluded: readonly RankKey[];
+  /**
+   * 全探索1回あたりの回数の上限（下見用）。達したら interrupted を立てて、その元の買い方の探索を
+   * 途中でやめる。途中でやめた元の買い方は、呼び出し側が調べ直す。
+   */
+  visitLimit?: number;
+  interrupted?: boolean;
 };
 
 export const createComboSearch = (
@@ -456,6 +462,8 @@ const cumulativeUsageOf = (profile: UsageProfile) => {
  * 期限まで尽きないので、残量がいくつでもこの先の購入は同じになる。
  */
 const SURPLUS_MARGIN_GB = 0.01;
+/** 「手持ちだけで年末まで空にならない」を確かめるとき、誤差で取り違えないよう手持ちから引く量。 */
+const NO_FILL_MARGIN_GB = 1e-6;
 
 const stateSignature = (
   state: SimState,
@@ -712,6 +720,22 @@ export const spikeComboFor = (
     const money =
       limit() - state.result.cost - fixedAfter - (fixedCosts[g] ?? 0);
     if (money < 0) return;
+    // 元の買い方に予定購入がなく、まだ補充を買っていないとき：手持ちだけで年末まで一度も空に
+    // ならないなら、この先に何を置いても補充は起きない（置いたバケットは手持ちの減りを遅らせるだけ）。
+    // 補充のない組み合わせは下で除くので、この先は調べない。
+    if (
+      reached &&
+      baseScheduled.length === 0 &&
+      state.result.fillBuys === 0 &&
+      state.lots.length > 0
+    ) {
+      const probe = cloneSimState(state);
+      for (const lot of probe.lots) {
+        if (!lot.unlimited) lot.remaining -= NO_FILL_MARGIN_GB;
+      }
+      advanceSim(probe, profile, { scheduled: [], fill: null }, profile.days);
+      if (probe.result.shortageGb === 0) return;
+    }
     const visits = search.nodesUsed - startCount;
     const affordable = prepare?.(g, state, money, visits);
     if (affordable === false) return;
@@ -738,6 +762,14 @@ export const spikeComboFor = (
         !affordable(c, money - cost)
       )
         continue;
+      if (
+        reached &&
+        search.visitLimit !== undefined &&
+        search.nodesUsed - startCount >= search.visitLimit
+      ) {
+        search.interrupted = true;
+        break;
+      }
       if (mode === "dive") {
         if (search.diveRemaining <= 0) break;
         search.diveRemaining--;
@@ -795,6 +827,7 @@ export const spikeComboFor = (
     }
     children.sort((a, b) => a.lowerBound - b.lowerBound || a.c - b.c);
     for (const { c, plan, next } of children) {
+      if (search.interrupted) break;
       if (Math.round(next.result.cost + fixedAfter) > limit()) continue;
       const nextChoice = [...choice, c];
       const nextPlans = [
