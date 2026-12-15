@@ -1,5 +1,5 @@
 import { createCarryBound } from "./carryBound";
-import { initialSimState, profileOfDaily } from "./simulate";
+import { initialSimState, profileOfDaily, scheduledOf } from "./simulate";
 import type { RollingTopping } from "./types";
 
 const fill: RollingTopping = {
@@ -54,3 +54,39 @@ test.each([1, 9, 11, 101, 10000000])(
     }
   },
 );
+
+test("3日使い放題で高使用日を賄っても7日分には足りない予算を除く", () => {
+  const pass: RollingTopping = {
+    ...fill,
+    capacityGb: Number.POSITIVE_INFINITY,
+    period: { kind: "days", days: 3 },
+  };
+  const small: RollingTopping = {
+    ...fill,
+    id: "small",
+    capacityGb: 0.07,
+    period: { kind: "days", days: 7 },
+  };
+  const check = createCarryBound(
+    [
+      {
+        from: 0,
+        choices: [[], [scheduledOf(pass, 0, 3)]],
+      },
+      {
+        from: 2,
+        // 日数だけの表では、この少量品と使い放題1本で足りるように見える。
+        choices: [[], [scheduledOf(small, 2, 9)]],
+      },
+    ],
+    profileOfDaily([30, 0.6, 0.6, 0.6, 0.6, 0.6, 0.01]),
+    303,
+    [101],
+  )({ scheduled: [], fill: pass }, 303);
+  for (const budget of [202, 303]) {
+    const testCandidate = check(0, initialSimState(), budget, 0);
+    expect(testCandidate !== false && testCandidate(0, budget)).toBe(
+      budget === 303,
+    );
+  }
+});

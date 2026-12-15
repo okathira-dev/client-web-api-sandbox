@@ -29,9 +29,9 @@ export type CarryGroup = {
   /** 候補番号順の購入列。前の使い放題によって先頭が変わる場合の購入列は末尾に加える。 */
   choices: readonly Purchases[];
   /**
-   * choices と同じ並び。その購入列だけで（補充なしで）年末まで賄える、最初の期間の番号。
-   * 期間 k の始めより前の使用量を別の手持ちで賄ったとして、k の始めから年末まで不足しなければ k 以下。
-   * どの期間からも賄えなければ Infinity。
+   * choices と同じ並び。その購入列だけで（補充なしで）年末まで賄える、最初の照合点の番号。
+   * 照合点 k より前の使用量を別の手持ちで賄ったとして、k から年末まで不足しなければ k 以下。
+   * どの照合点からも賄えなければ Infinity。
    */
   covers?: readonly number[];
 };
@@ -61,7 +61,7 @@ type Item = { cost: number; supply: Row; failed: number; passed: number };
 type Table = { rows: Row[]; items: Item[]; start: number; minimum: Row };
 type Test = (candidate: number, money: number) => boolean;
 /**
- * reach は、補充をまだ買っていない状態で、手持ちだけで賄える最後の期間の始めの番号（なければ -1）。
+ * reach は、補充をまだ買っていない状態で、手持ちだけで賄える最後の照合点の番号（なければ -1）。
  * covers が reach 以下の購入列を置くと年末まで補充が起きないので、そういう購入列を除いた表で調べる。
  */
 type Prepare = (
@@ -477,7 +477,7 @@ const volumeTable = (
     amounts[g] = group.choices.map((ps) => supplyOf(d, ps, group.from));
     next = needOf(g, next, -1);
   }
-  // reach ごとの表。期間 reach より後は除く購入列がないので、元の表と同じ行を使う。
+  // reach ごとの表。照合点 reach より後は除く購入列がないので、元の表と同じ行を使う。
   const restricted = new Map<number, Row[]>();
   let rowsLeft = Math.floor(MAX_REACH_VALUES / size);
   const hasCovers = groups.map((group) =>
@@ -488,15 +488,17 @@ const volumeTable = (
     let top = Math.min(reach, groups.length - 1);
     while (top > g && !hasCovers[top]) top--;
     if (top <= g) return rows[g] as Row;
-    let table = restricted.get(top);
+    // 最終期間より後の照合点では、同じ最終行でも除く購入列が増える。
+    const key = reach >= groups.length ? reach : top;
+    let table = restricted.get(key);
     if (!table) {
       if (rowsLeft < top) return rows[g] as Row;
       rowsLeft -= top;
       table = [];
       table[top] = rows[top] as Row;
       for (let h = top; h > 0; h--)
-        table[h - 1] = needOf(h, table[h] as Row, top);
-      restricted.set(top, table);
+        table[h - 1] = needOf(h, table[h] as Row, key);
+      restricted.set(key, table);
     }
     return table[g] as Row;
   };
@@ -586,8 +588,29 @@ export const createCarryBound = (
         [low, k * ratio],
       ] as const,
   );
-  const shared = Array.from([...caps, ...mixes] as CapSpec[], (cap) =>
-    volumeTable(groups, profile, step, size, cap),
+  // 複数日使い放題は高使用日の量をまとめて賄える。量だけ、日数だけでなく、
+  // 高使用日を頭打ちにした量と日数の両方を同じ予算で賄えるかも調べる。
+  // どの組も非負の重みなので、値の選び方は枝刈りの効き目だけに影響する。
+  const cappedMixes: CapSpec[] = [];
+  if (
+    low < 1 &&
+    groups.some((group) =>
+      group.choices.some((ps) =>
+        ps.some(
+          (p) => !Number.isFinite(p.capacityGb) && p.expiryDay - p.day > 1,
+        ),
+      ),
+    )
+  ) {
+    for (const w of [3, 8])
+      cappedMixes.push([
+        [0.6, 1],
+        [low, w],
+      ]);
+  }
+  const shared = Array.from(
+    [...caps, ...mixes, ...cappedMixes] as CapSpec[],
+    (cap) => volumeTable(groups, profile, step, size, cap),
   );
   const demand = demandOf(profile, Number.POSITIVE_INFINITY);
   // 詳細表を作る時期（探索が長引いたときだけ作る）。
