@@ -772,7 +772,10 @@ const canImprove = (
   const peak = Math.max(...profile.segments.map((s) => s.rate));
   const amount = (t: RollingTopping) =>
     Math.min(t.capacityGb, peak * t.period.days);
-  const finite = (gb: number) => (Number.isFinite(gb) ? gb : 0);
+  // 購入量は 0.01GB 単位の整数で数える（シミュレーションの購入量と同じ値になり、同量かどうかを
+  // 足し算の誤差なしで比べられる）。0.01GB 単位でない容量があれば判定しない。
+  const finite = (gb: number) =>
+    Number.isFinite(gb) ? Math.round(gb * 100) : 0;
   const items = [...products]
     .map((t) => ({
       price: t.price,
@@ -781,8 +784,12 @@ const canImprove = (
     }))
     .sort((a, b) => b.supply / b.price - a.supply / a.price);
   if (items.length > 64 || items.some((x) => x.price < 1)) return true;
+  for (const { capacityGb } of [...products, ...scheduled])
+    if (Number.isFinite(capacityGb) && finite(capacityGb) / 100 !== capacityGb)
+      return true;
   const total = usageUntil(profile.days);
-  // 日の境界や使い切りの判定で生じる誤差を、必要量の少ない側に見込む。
+  // 使用量と1本が使える量は浮動小数で見積もる。その誤差（合計の 1e-12 倍に満たない）より
+  // 十分大きい幅だけ、必要量を少なく見込む。
   let need = total - 0.0001 - total * 1e-6;
   let cost = base.primeCost,
     buys = 0,
@@ -815,7 +822,12 @@ const canImprove = (
     if (left <= 0)
       return (
         compareRankKeys(
-          { cost: paid, buys: count, boughtGb: gb, order: base.order + 0.5 },
+          {
+            cost: paid,
+            buys: count,
+            boughtGb: gb / 100,
+            order: base.order + 0.5,
+          },
           incumbent,
         ) < 0
       );

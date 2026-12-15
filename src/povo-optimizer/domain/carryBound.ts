@@ -13,9 +13,16 @@
  * 頭打ちの値ごとの表は、それぞれに都合のよい別の買い方で最小を取るので緩い。同じ買い方が
  * どの頭打ちでも賄える必要があるので、頭打ちごとの需要の重み付き和（重みは0以上）でも賄える。
  * 貢献も頭打ちごとの上限の重み付き和で見積もり、この和の表も加える。
+ *
+ * 表は浮動小数の誤差に頼らない。日量は厳密な値から整数の単位に直し、必要量に入る側は切り捨て、
+ * 購入が使える量に入る側は切り上げる。表の計算は足し算・引き算・min・max だけで、必要量について
+ * 単調増加、使える量について単調減少なので、表の値は真の値（単位に直したもの）を超えない。
+ * 整数どうしの計算なので丸めも起きない。浮動小数で持つ手持ちの残量と端数の期限だけは、誤差より
+ * 大きい幅で使える量の多い側に寄せる。
  */
-import { CAPACITY_EPSILON_GB } from "../consts/model";
+import { compare, mul, quotient, units } from "./exact";
 import {
+  type Lot,
   type ScheduledPurchase,
   type SimPolicy,
   type SimState,
@@ -35,10 +42,16 @@ export type CarryGroup = {
    */
   covers?: readonly number[];
 };
+/**
+ * 需要と、購入が使える量の上限。量はどれも整数の単位で返す。at は必要量の側（真の値以下）、
+ * credit・unit・fillAmount は供給できる量の側（真の値以上）に寄せてある。容量と残量は GB で渡す。
+ */
 type Demand = {
   days: number;
+  /** 1 GB あたりの単位の数（重み付き和では NaN）。 */
+  perGb: number;
+  /** 時刻 0 から整数の時刻 time までの需要。 */
   at: (time: number) => number;
-  margin: number;
   /** 容量 capacity のロットが時刻 a〜b の需要に使える量の上限（混合では頭打ちごとの重み付き和）。 */
   credit: (capacity: number, a: number, b: number) => number;
   /** 時刻 from 以降に買う、有効期間 days 日・容量 capacity のロット1本が使える量の上限。 */
@@ -116,63 +129,148 @@ const MAX_VALUES = 4_000_000;
  */
 const CHECK_REVIEW_INTERVAL = 16_384;
 
-const demandOf = (profile: UsageProfile, spec: CapSpec): Demand => {
-  if (typeof spec !== "number") {
-    const parts = spec.map(([cap, w]) => ({ w, d: demandOf(profile, cap) }));
-    const sum = (f: (d: Demand) => number) =>
-      parts.reduce((v, p) => v + p.w * f(p.d), 0);
-    return {
-      days: profile.days,
-      at: (t) => sum((d) => d.at(t)),
-      margin: sum((d) => d.margin),
-      credit: (capacity, a, b) => sum((d) => d.credit(capacity, a, b)),
-      unit: (capacity, n, from) => sum((d) => d.unit(capacity, n, from)),
-      fillAmount: (capacity, n, start, end, cut) =>
-        sum((d) => d.fillAmount(capacity, n, start, end, cut)),
-    };
-  }
-  const cap = spec;
-  const { days } = profile;
-  const rates = new Float64Array(days);
+/**
+ * 表の中の量は整数（1 GB を perGb 単位とする）で持つ。需要の合計がこの数ほどになる単位を選ぶ。
+ * 表の値は需要の合計以下、供給の和は 2^53 より十分小さいか表の値よりはるかに大きいので、
+ * 表の足し算・引き算・比較は丸めなしで行える。
+ */
+const UNIT_TOTAL = 2 ** 34;
+/**
+ * 浮動小数で持つ量（容量・残量）を単位の数に直すときの係数。浮動小数に直したときの相対誤差
+ * （2^-50 未満）より大きく動かしてから切り上げ・切り捨てるので、真の値以上・以下になる。
+ */
+const ROUND_UP = 1 + 2 ** -40;
+const ROUND_DOWN = 1 - 2 ** -40;
+
+/** 需要の合計がおよそ UNIT_TOTAL 単位になる、1 GB あたりの単位の数（1以上の整数）。 */
+const perGbOf = (totalGb: number) =>
+  Math.min(2 ** 40, Math.max(1, Math.round(UNIT_TOTAL / totalGb) || 1));
+
+const capped = new WeakMap<UsageProfile, Map<string, Demand>>();
+
+/** 日量を cap で頭打ちにした需要の合計（GB、単位を決めるための目安）。 */
+const roughTotalOf = (profile: UsageProfile, cap: number) => {
+  let total = 0;
   for (const segment of profile.segments)
-    rates.fill(Math.min(cap, segment.rate), segment.from, segment.to);
-  const sums = new Float64Array(days + 1);
-  for (let i = 0; i < days; i++)
-    sums[i + 1] = (sums[i] as number) + (rates[i] as number);
-  const total = sums[days] as number;
-  const at = (t: number) => {
+    total += Math.min(cap, segment.rate) * (segment.to - segment.from);
+  return total;
+};
+
+/**
+ * 日量を cap で頭打ちにした需要。日量は厳密な値（profile.rates）から、必要量の側は切り捨て、
+ * 供給できる量の側は切り上げた整数にする。頭打ちの値はどれを選んでも下限として正しいので、
+ * 単位の整数倍に丸めた値を頭打ちとする。単位（1 GB あたりの数、1以上の整数）はどの値でも正しく、
+ * 決めるのは表の細かさだけ。
+ */
+const cappedDemandOf = (
+  profile: UsageProfile,
+  cap: number,
+  perGb = perGbOf(roughTotalOf(profile, cap)),
+): Demand => {
+  const key = `${cap}/${perGb}`;
+  const cached = capped.get(profile)?.get(key);
+  if (cached) return cached;
+  const { days, segments } = profile;
+  const scale = profile.scale ?? 3000;
+  const limit = Number.isFinite(cap)
+    ? Math.max(1, Math.round(cap * perGb))
+    : Number.POSITIVE_INFINITY;
+  const low = new Float64Array(days);
+  const high = new Float64Array(days);
+  segments.forEach((segment, i) => {
+    const rate = mul(profile.rates?.[i] ?? units(segment.rate, scale), perGb);
+    const floor = quotient(rate, scale);
+    const ceil = compare(mul(floor, scale), rate) < 0 ? floor + 1 : floor;
+    low.fill(Math.min(limit, floor), segment.from, segment.to);
+    high.fill(Math.min(limit, ceil), segment.from, segment.to);
+  });
+  // need は必要量の側（切り捨て）、most は供給できる量の側（切り上げ）の累計。
+  const need = new Float64Array(days + 1);
+  const most = new Float64Array(days + 1);
+  for (let i = 0; i < days; i++) {
+    need[i + 1] = (need[i] as number) + (low[i] as number);
+    most[i + 1] = (most[i] as number) + (high[i] as number);
+  }
+  const total = most[days] as number;
+  const from = (t: number) =>
+    most[Math.min(days, Math.max(0, Math.floor(t)))] as number;
+  // 端数の時刻までの累計は、その日の分を切り上げる（積の丸めは1単位より小さい）。
+  const until = (t: number) => {
     if (t >= days) return total;
+    if (t <= 0) return 0;
     const i = Math.floor(t);
-    return (sums[i] as number) + (t - i) * (rates[i] as number);
+    if (i === t) return most[i] as number;
+    return Math.min(
+      most[i + 1] as number,
+      (most[i] as number) + Math.floor((t - i) * (high[i] as number)) + 1,
+    );
   };
-  // 日付・区間の境界で前後 TIME_EPSILON 日を使わない場合と、許容する不足分を
-  // 下限から差し引く。各日につき始端と終端の両方を見込み、積算の丸めにも余裕を取る。
-  const margin = 16 * (TIME_EPSILON * total + days * CAPACITY_EPSILON_GB);
-  return {
+  const unitsOf = (gb: number) => Math.ceil(gb * perGb * ROUND_UP);
+  const demand: Demand = {
     days,
-    at,
-    margin,
-    credit: (capacity, a, b) => Math.min(capacity, Math.max(0, at(b) - at(a))),
-    unit: (capacity, n, from) => {
+    perGb,
+    at: (t) => need[Math.min(t, days)] as number,
+    credit: (capacity, a, b) =>
+      Math.min(unitsOf(capacity), Math.max(0, until(b) - from(a))),
+    unit: (capacity, n, start) => {
       // 有効期間中の需要は、開始時刻について整数時刻の間で線形なので、最大は整数時刻で取る
       // （有効日数が整数のとき。addFill と同じ理由）。
-      let usage = Math.min(cap * n, total - at(from));
-      if (Number.isInteger(n) && Number.isInteger(from)) {
-        let most = 0;
-        for (let t = from; t < days; t++)
-          most = Math.max(most, at(t + n) - at(t));
-        usage = Math.min(usage, most);
+      let usage = Math.min(Math.ceil(limit * n), total - from(start));
+      if (Number.isInteger(n) && Number.isInteger(start)) {
+        let best = 0;
+        for (let t = start; t < days; t++)
+          best = Math.max(best, until(t + n) - (most[t] as number));
+        usage = Math.min(usage, best);
       }
-      return Math.min(capacity, usage);
+      return Math.min(unitsOf(capacity), usage);
     },
     fillAmount: (capacity, n, start, end, cut) => {
       let usage = 0;
-      for (let t = start; t <= end; t++)
-        usage = Math.max(usage, at(t + n) - at(Math.max(t, cut)));
-      return Math.min(usage, capacity);
+      if (Number.isInteger(n)) {
+        for (let t = start; t <= end; t++)
+          usage = Math.max(usage, until(t + n) - from(Math.max(t, cut)));
+      } else {
+        // 有効日数が整数でなければ、買える時刻の範囲の全体で見積もる。
+        usage = Math.max(0, until(end + n) - from(Math.max(start, cut)));
+      }
+      return Math.min(usage, unitsOf(capacity));
     },
   };
+  const known = capped.get(profile) ?? new Map<string, Demand>();
+  known.set(key, demand);
+  capped.set(profile, known);
+  return demand;
 };
+
+const demandOf = (profile: UsageProfile, spec: CapSpec): Demand => {
+  if (typeof spec === "number") return cappedDemandOf(profile, spec);
+  // 重みは0以上なら何でも下限として正しい。重みを各頭打ちの単位に含めて（単位は整数に丸める）、
+  // 和をそのまま整数で持つ。
+  const rough = spec.reduce(
+    (sum, [cap, w]) => sum + w * roughTotalOf(profile, cap),
+    0,
+  );
+  const parts = spec.map(([cap, w]) =>
+    cappedDemandOf(profile, cap, perGbOf(rough / w)),
+  );
+  const sum = (f: (d: Demand) => number) => parts.reduce((v, d) => v + f(d), 0);
+  return {
+    days: profile.days,
+    perGb: Number.NaN,
+    at: (t) => sum((d) => d.at(t)),
+    credit: (capacity, a, b) => sum((d) => d.credit(capacity, a, b)),
+    unit: (capacity, n, from) => sum((d) => d.unit(capacity, n, from)),
+    fillAmount: (capacity, n, start, end, cut) =>
+      sum((d) => d.fillAmount(capacity, n, start, end, cut)),
+  };
+};
+
+/**
+ * ロットの期限（日）。整数の期限はそのまま、端数の期限は浮動小数に直した値に、その誤差より
+ * 大きい幅を足して遅く見る（供給できる量の側）。
+ */
+const expiryOf = (lot: Lot) =>
+  typeof lot.deadline === "number" ? lot.deadline : lot.expiry + TIME_EPSILON;
 
 const supplyOf = (d: Demand, ps: Purchases, t: number) => {
   let amount = 0;
@@ -189,7 +287,8 @@ const supplyOf = (d: Demand, ps: Purchases, t: number) => {
 const heldAt = (d: Demand, state: SimState, t: number) => {
   let amount = 0;
   for (const lot of state.lots) {
-    if (lot.expiry > t) amount += d.credit(lot.remaining, t, lot.expiry);
+    const expiry = expiryOf(lot);
+    if (expiry > t) amount += d.credit(lot.remaining, t, expiry);
   }
   return amount;
 };
@@ -362,7 +461,7 @@ const detailedTest = (
     const held = heldAt(d, state, first);
     if (
       (minimum[Math.floor(money / step)] ?? 0) >
-      (fixed[start] as number) + held + d.margin
+      (fixed[start] as number) + held
     )
       return false;
     // 次の区切りまで手持ちが残らなければ、2列目以降は候補と残り予算だけで決まる。
@@ -370,25 +469,24 @@ const detailedTest = (
     const second = cuts[start + 1] ?? d.days;
     let supply: Row | undefined;
     for (const lot of state.lots) {
-      if (lot.expiry <= first) continue;
-      if (
-        lot.expiry > second ||
-        (state.lots.length > 1 && fixed[start] !== 0)
-      ) {
+      const expiry = expiryOf(lot);
+      if (expiry <= first) continue;
+      if (expiry > second || (state.lots.length > 1 && fixed[start] !== 0)) {
         supply = fixed.slice();
         break;
       }
     }
     if (supply) {
       for (const lot of state.lots) {
+        const expiry = expiryOf(lot);
         for (
           let k = start;
-          k < cuts.length && (cuts[k] as number) < lot.expiry;
+          k < cuts.length && (cuts[k] as number) < expiry;
           k++
         ) {
           supply[k] =
             (supply[k] as number) +
-            d.credit(lot.remaining, cuts[k] as number, lot.expiry);
+            d.credit(lot.remaining, cuts[k] as number, expiry);
         }
       }
     }
@@ -399,10 +497,7 @@ const detailedTest = (
       const b = Math.floor(left / step);
       const item = items[c] as Item;
       const amounts = item.supply;
-      if (
-        ((rows[start] as Row)[b] ?? 0) >
-        initial + (amounts[start] as number) + d.margin
-      )
+      if (((rows[start] as Row)[b] ?? 0) > initial + (amounts[start] as number))
         return false;
       // 表の各行は予算に対して単調非増加。初期行の性質は、一定額のシフトと
       // 定数の加減、min・max しか使わない addFill と addChoices でも保たれる。
@@ -414,7 +509,7 @@ const detailedTest = (
       for (let k = start + 1; k < cuts.length; k++) {
         if (
           ((rows[k] as Row)[b] ?? 0) >
-          (available[k] as number) + (amounts[k] as number) + d.margin
+          (available[k] as number) + (amounts[k] as number)
         ) {
           if (!supply) item.failed = b;
           return false;
@@ -520,8 +615,7 @@ const volumeTable = (
         !policy.scheduled.length && !state.result.fillBuys ? 1 : 0;
       const available =
         (scheduled[g] as number) +
-        heldAt(d, state, (groups[g] as CarryGroup).from) +
-        d.margin -
+        heldAt(d, state, (groups[g] as CarryGroup).from) -
         (usage[g] as number);
       const row = reach > g ? rowsFor(g, reach) : (rows[g] as Row);
       const credit = amounts[g] as number[];
@@ -578,9 +672,10 @@ export const createCarryBound = (
   // 量（頭打ちなし）と時間（最小日量で頭打ち）を別々に見ると、それぞれに強い別の買い方を選べてしまう。
   // 同じ買い方が両方を満たす必要があるので、重み付き和の表も足す（ラグランジュ緩和）。
   // 重みは、時間の需要の合計が量の需要の合計の k 倍になる値。
+  const gbOf = (d: Demand) => d.at(profile.days) / d.perGb;
   const ratio =
-    demandOf(profile, Number.POSITIVE_INFINITY).at(profile.days) /
-    Math.max(1e-9, demandOf(profile, low).at(profile.days));
+    gbOf(demandOf(profile, Number.POSITIVE_INFINITY)) /
+    Math.max(1e-9, gbOf(demandOf(profile, low)));
   const mixes: CapSpec[] = MIX_WEIGHTS.map(
     (k) =>
       [
@@ -635,16 +730,20 @@ export const createCarryBound = (
     ): Test | false => {
       const from = (groups[g] as CarryGroup).from;
       // 年末まで残る1本だけで全需要を賄える。追加購入しても補充は発生しないので、
-      // 予定購入なし・補充なしの案を除く条件に必ず当たる。
+      // 予定購入なし・補充なしの案を除く条件に必ず当たる。期限は整数のものだけを見て
+      // （補充を買う前の手持ちは予定購入だけ）、残量は切り捨て、需要は切り上げて比べる。
       if (
         !policy.scheduled.length &&
         !state.result.fillBuys &&
-        state.lots.some(
-          (lot) =>
-            lot.expiry >= profile.days &&
-            lot.remaining >
-              demand.at(profile.days) - demand.at(from) + demand.margin,
-        )
+        state.lots.some((lot) => {
+          const expiry = lot.deadline ?? lot.expiry;
+          return (
+            typeof expiry === "number" &&
+            expiry >= profile.days &&
+            Math.floor(lot.remaining * demand.perGb * ROUND_DOWN) >=
+              demand.credit(Number.POSITIVE_INFINITY, from, profile.days)
+          );
+        })
       )
         return false;
       const stage = stages[level];

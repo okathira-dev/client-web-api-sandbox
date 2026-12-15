@@ -12,6 +12,7 @@
 
 import { PRIME_STANDALONE_ANNUAL_JPY } from "../consts/catalog";
 import {
+  DAYS_PER_MONTH,
   DAYS_PER_YEAR,
   SUBSCRIPTION_DELIVERIES_PER_YEAR,
   SUBSCRIPTION_STEADY_YEARS,
@@ -21,7 +22,16 @@ import {
   subscriptionDeliveriesWithin,
 } from "./calendar";
 import { dailyOf } from "./conversions";
-import { add, compare, div, mul, units } from "./exact";
+import {
+  add,
+  compare,
+  div,
+  type Exact,
+  mul,
+  quotient,
+  sub,
+  units,
+} from "./exact";
 import {
   evenProfile,
   type ScheduledPurchase,
@@ -31,12 +41,7 @@ import {
   simulate,
   type UsageProfile,
 } from "./simulate";
-import {
-  annualBaseSteady,
-  fillBuysLowerBound,
-  repeatSteady,
-  type SteadyMetrics,
-} from "./steady";
+import { annualBaseSteady, repeatSteady, type SteadyMetrics } from "./steady";
 import type {
   Evaluation,
   MonthlyTopping,
@@ -262,6 +267,23 @@ const makeEvaluation = (
   };
 };
 
+/**
+ * 補充の本数の下限（整数）。不足量 ÷ 補充1本で使える最大量（容量と「日量×有効日数」の小さい方）を
+ * 切り上げる。シミュレーションと同じ厳密な値で数えるので、実際の本数を超えない。
+ */
+const fillBuysAtLeast = (
+  shortage: Exact,
+  fill: RollingTopping,
+  rate: Exact,
+): number => {
+  if (compare(shortage, 0) <= 0) return 0;
+  const limit = mul(rate, fill.period.days);
+  const capacity = isUnlimited(fill) ? limit : units(fill.capacityGb, 3000);
+  const perBuy = compare(capacity, limit) < 0 ? capacity : limit;
+  const buys = quotient(shortage, perBuy);
+  return compare(mul(buys, perBuy), shortage) < 0 ? buys + 1 : buys;
+};
+
 const pickBetter = (current: Evaluation | null, next: Evaluation) =>
   !current || compareEvaluations(next, current) < 0 ? next : current;
 
@@ -361,18 +383,24 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
         const scheduled = deliveries.map((d) =>
           scheduledOf(group.sub, d.day, d.expiryDay),
         );
-        const baseCostPerYear = (group.sub.price * deliveries.length) / years;
-        const shortageGb = Math.max(
-          0,
-          dailyGb * endDay - group.sub.capacityGb * deliveries.length,
-        );
+        const baseCost = group.sub.price * deliveries.length;
+        // 配信だけでは足りない量（1 GB を 3000 単位とする厳密な値）。使用量はシミュレーションと同じ。
+        const rate =
+          avgMonthly > 0 ? div(units(avgMonthly, 3000), DAYS_PER_MONTH) : 0;
+        const shortage: Exact = isUnlimited(group.sub)
+          ? 0
+          : sub(
+              mul(rate, endDay),
+              mul(units(group.sub.capacityGb, 3000), deliveries.length),
+            );
         const primeCost = primeCostOf(group, ctx);
         let groupBest: Evaluation | null = null;
         for (let i = 0; i < group.fills.length; i++) {
           const fill = group.fills[i] as RollingTopping;
+          // 代金の合計の下限（整数）を、実際の評価額と同じ式で年あたりに直す。割り算・足し算・
+          // 丸めは大小を保つので、下限の丸めは実際の評価額の丸めを超えない。
           const lowerBound =
-            baseCostPerYear +
-            (fillBuysLowerBound(shortageGb, fill, dailyGb) * fill.price) /
+            (baseCost + fillBuysAtLeast(shortage, fill, rate) * fill.price) /
               years +
             primeCost;
           // 下限でも負けると分かっている補充は計算しない。
