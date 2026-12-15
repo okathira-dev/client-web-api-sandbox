@@ -242,12 +242,37 @@ const eventDraftAtom = atom((get) =>
   ),
 );
 
+// 併用案の探索の進み具合（0〜1、目安）。ワーカーからの報告は頻繁に届くので、ゲージを出している間
+// （この atom を使う画面があるとき）だけ画面の状態に写す。
+let latestComboProgress = 0;
+let showComboProgress: ((fraction: number) => void) | null = null;
+const reportComboProgress = (fraction: number) => {
+  latestComboProgress = fraction;
+  showComboProgress?.(fraction);
+};
+// 新しい探索を始めるときに 0 に戻す。探索の atom の読み取り中に呼ぶので、画面の状態への反映は後に回す。
+const resetComboProgress = () => {
+  latestComboProgress = 0;
+  queueMicrotask(() => showComboProgress?.(latestComboProgress));
+};
+const comboProgressAtom = atom(0);
+comboProgressAtom.onMount = (set) => {
+  set(latestComboProgress);
+  showComboProgress = set;
+  return () => {
+    showComboProgress = null;
+    // 次にゲージを出したとき、最初の描画に前回の値が出ないようにする。
+    set(0);
+  };
+};
+
 // 併用案は打ち切らずに最安を探すので時間がかかることがある。別のスレッド（ワーカー）で探し、
 // 入力が変わったら前の探索は止める。探している間（null）は、併用案のない順位表を出す。
 // 探索に失敗したときは "failed" とし、併用案を含まない順位表であることを画面で示す（画面全体は止めない）。
 const comboSearchAtom = unwrap(
   atom(
     async (get, { signal }): Promise<ComboSearchResult | "failed" | null> => {
+      resetComboProgress();
       try {
         return await searchComboInWorker(
           {
@@ -257,6 +282,7 @@ const comboSearchAtom = unwrap(
             steadyWinner: get(winnerAtom),
           },
           signal,
+          reportComboProgress,
         );
       } catch {
         // 入力が変わって止めた探索は、次の探索の結果を待つ（失敗ではない）。
@@ -284,3 +310,4 @@ export const useRangeTable = () => useAtomValue(rangeTableAtom);
 export const useTolerance = () => useAtomValue(toleranceAtom);
 export const useChartData = () => useAtomValue(chartAtom);
 export const useEventAnalysis = () => useAtomValue(eventAnalysisAtom);
+export const useComboProgress = () => useAtomValue(comboProgressAtom);

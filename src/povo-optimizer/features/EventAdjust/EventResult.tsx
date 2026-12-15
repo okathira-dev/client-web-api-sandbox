@@ -1,4 +1,4 @@
-import { Box, LinearProgress, Typography } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 
 import { RankList, RankRow } from "../../components/RankRow";
 import { StatGrid, StatTile } from "../../components/StatTile";
@@ -10,6 +10,7 @@ import {
   formatSigned,
   formatYen,
 } from "../../utils/format";
+import { ComboProgress } from "./ComboProgress";
 import { verdictOf } from "./functions";
 
 type EventResultProps = {
@@ -99,14 +100,7 @@ export const EventResult = ({
         </Box>
       ) : null}
       <Box role="status" aria-live="polite" sx={{ mt: 1.5 }}>
-        {pending ? (
-          <>
-            <Typography sx={{ fontSize: 14, color: "text.secondary" }}>
-              イベント分を別に買う組み合わせを計算しています…
-            </Typography>
-            <LinearProgress aria-hidden sx={{ mt: 0.75 }} />
-          </>
-        ) : null}
+        {pending ? <ComboProgress /> : null}
       </Box>
       <Box sx={{ mt: 1.5 }}>
         <RankList label="イベントを入れた1年の買い方の順位">

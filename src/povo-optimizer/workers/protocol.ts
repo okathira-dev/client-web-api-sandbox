@@ -14,5 +14,7 @@ export type ComboRequest = {
 export type ComboWorkerRequest = ComboRequest & { requestId: number };
 
 export type ComboWorkerResponse =
+  /** 探索の進み具合（0〜1、目安）。探索中に何度か送る。 */
+  | { requestId: number; type: "progress"; fraction: number }
   | { requestId: number; type: "done"; result: ComboSearchResult }
   | { requestId: number; type: "error"; message: string };

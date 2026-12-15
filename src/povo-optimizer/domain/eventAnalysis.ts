@@ -187,13 +187,38 @@ export type ComboSearchResult = {
   nodesUsed: number;
 };
 
+/**
+ * 進み具合（画面のゲージ）の配分。初期値づくりに PROGRESS_SEEDING、下見の回に PROGRESS_PREVIEW を
+ * 割り当て、回数を限らない最後の回に残りを割り当てる。計測した入力では、時間の大半は最後の回で使った。
+ * 元の買い方ごとの探索の重さは前もって分からないので、各回の中では元の買い方の数で等分する（目安）。
+ */
+const PROGRESS_SEEDING = 0.15;
+const PROGRESS_PREVIEW = 0.1;
+const progressOfPass = (pass: number, passes: number) =>
+  PROGRESS_SEEDING + (PROGRESS_PREVIEW * pass) / Math.max(passes - 1, 1);
+/**
+ * 探索木の調べ終えた割合（各節の割り当てを子の数で等分した和）を、時間の進みに近づける。
+ * 安い順に調べるので最初の枝ほど時間がかかり、割合は初め遅く終わりに速く進む。計測した入力では
+ * 立方根を取るとおおむね経過時間に比例した。
+ */
+const progressCurve = (done: number) => Math.cbrt(done);
+
 /** イベント分を別に買う案（併用案）を探す（重い）。 */
 export const searchEventCombo = (
   draft: EventAnalysisDraft,
   ctx: PlanContext,
   groups: readonly StrategyGroup[] = buildStrategyGroups(ctx),
+  report?: (fraction: number) => void,
 ): ComboSearchResult => {
   const { built, profile, normalProfile, ranked } = draft;
+  // 配分の足し算の丸めで戻ったり 1 を超えたりしないように、報告する値を揃える。
+  let reported = 0;
+  const onProgress =
+    report &&
+    ((fraction: number) => {
+      reported = Math.min(1, Math.max(reported, fraction));
+      report(reported);
+    });
   let combo: SpikeCombo | null = null;
   const spikeGroups = spikeGroupsOf(built);
   if (spikeGroups.length === 0) {
@@ -221,7 +246,7 @@ export const searchEventCombo = (
   // まず元の買い方ごとに、全期間で同じトッピングを置く案と、貪欲に1通りたどる案で探索の初期値を作り、
   // 枝刈りを効きやすくする。
   const uniformPaths = uniformPathsOf(options);
-  for (const base of bases) {
+  for (const [i, base] of bases.entries()) {
     for (const path of uniformPaths) {
       combo = betterCombo(
         combo,
@@ -233,6 +258,7 @@ export const searchEventCombo = (
       combo,
       spikeComboFor(base, profile, spikeGroups, options, search, "dive"),
     );
+    onProgress?.((PROGRESS_SEEDING * 0.6 * (i + 1)) / bases.length);
   }
   // 探索の初期値を、1期間ずつ選び方を入れ替えて改善する。
   if (combo) {
@@ -245,6 +271,7 @@ export const searchEventCombo = (
       COMBO_IMPROVE_PASSES,
     );
   }
+  onProgress?.(PROGRESS_SEEDING * 0.8);
   const early = earlyPathsOf(options);
   for (const base of bases) {
     if (base.policy.scheduled.length) continue;
@@ -303,21 +330,36 @@ export const searchEventCombo = (
   // そこで先に回数を限って全部を下見し、途中でやめた元の買い方だけ、下がった上限で初めから調べ直す。
   // 最後の回は回数を限らないので、結果は限らないときと同じ順位になる。
   let pending = bases;
-  for (const visitLimit of [...COMBO_PREVIEW_VISIT_LIMITS, undefined]) {
+  const passes = [...COMBO_PREVIEW_VISIT_LIMITS, undefined];
+  for (const [pass, visitLimit] of passes.entries()) {
     const unfinished: typeof bases = [];
-    for (const base of pending) {
+    // この回の進み具合の範囲。最後の回（回数を限らない回）に残りをすべて割り当てる。
+    const last = pass === passes.length - 1;
+    const from = progressOfPass(pass, passes.length);
+    const to = last ? 1 : progressOfPass(pass + 1, passes.length);
+    for (const [i, base] of pending.entries()) {
       search.visitLimit = visitLimit;
       search.interrupted = false;
+      const share = (to - from) / pending.length;
+      const start = from + share * i;
+      // 下見の回は途中でやめることがあるので、元の買い方ごとに区切って進める。
+      search.onProgress =
+        onProgress && last
+          ? (done) => onProgress(start + share * progressCurve(done))
+          : undefined;
       combo = betterCombo(
         combo,
         spikeComboFor(base, profile, spikeGroups, options, search),
       );
+      onProgress?.(start + share);
       if (search.interrupted) unfinished.push(base);
     }
     pending = unfinished;
   }
+  search.onProgress = undefined;
   search.visitLimit = undefined;
   search.interrupted = false;
+  onProgress?.(1);
   return { combo, nodesUsed: search.nodesUsed };
 };
 

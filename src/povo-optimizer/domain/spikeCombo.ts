@@ -360,6 +360,11 @@ export type ComboSearch = {
    */
   visitLimit?: number;
   interrupted?: boolean;
+  /**
+   * 全探索1回の進み具合（0〜1）を受け取る。木の根を1とし、各節の割り当てを子の数で等分して、
+   * 調べ終えた（または枝刈りした）節の割り当てを足していく。時間に比例はしないが、減ることはない。
+   */
+  onProgress?: (done: number) => void;
 };
 
 export const createComboSearch = (
@@ -986,13 +991,34 @@ export const spikeComboFor = (
 
   let checked: RankKey | null = null;
   let exhausted = false;
+  // 進み具合の報告（全探索のときだけ）。報告は一定回数ごとに間引く。
+  let done = 0;
+  let ticks = 0;
+  const report = reached ? search.onProgress : undefined;
+  const finish = (share: number) => {
+    done += share;
+    if (report && (++ticks & 255) === 0) report(Math.min(done, 1));
+  };
   const visit = (
     g: number,
     state: SimState,
     coveredUntil: number,
     choice: number[],
     plans: GroupPlan[],
+    share: number,
   ) => {
+    // 子に割り当てを配らずに終えた（枝刈りした・子がなかった）ときは、この節の割り当てをすべて終えたとする。
+    if (!explore(g, state, coveredUntil, choice, plans, share)) finish(share);
+  };
+  /** 子に割り当てを配ったら true。 */
+  const explore = (
+    g: number,
+    state: SimState,
+    coveredUntil: number,
+    choice: number[],
+    plans: GroupPlan[],
+    share: number,
+  ): boolean => {
     if (reached && search.incumbent && checked !== search.incumbent) {
       checked = search.incumbent;
       exhausted = !canImprove(
@@ -1004,7 +1030,7 @@ export const spikeComboFor = (
         usageUntil,
       );
     }
-    if (exhausted) return;
+    if (exhausted) return false;
     const group = groups[g] as SpikeGroup;
     const list = options[g] ?? [];
     const end = ends[g] as number;
@@ -1020,7 +1046,7 @@ export const spikeComboFor = (
     }[] = [];
     const money =
       limit() - state.result.cost - fixedAfter - (fixedCosts[g] ?? 0);
-    if (money < 0) return;
+    if (money < 0) return false;
     // 元の買い方に予定購入がなく、まだ補充を買っていないとき：手持ちだけで年末まで一度も空に
     // ならないなら、この先に何を置いても補充は起きない（置いたバケットは手持ちの減りを遅らせるだけ）。
     // 補充のない組み合わせは下で除くので、この先は調べない。
@@ -1039,12 +1065,12 @@ export const spikeComboFor = (
           if (probe.result.shortageGb !== 0) break;
           reach++;
         }
-        if (reach >= groups.length) return;
+        if (reach >= groups.length) return false;
       }
     }
     const visits = search.nodesUsed - startCount;
     const affordable = prepare?.(g, state, money, visits, reach);
-    if (affordable === false) return;
+    if (affordable === false) return false;
     const cache = variants[g] as Map<number, Variant[]>;
     const stamp = Math.max(group.from, coveredUntil);
     let plansHere = cache.get(stamp);
@@ -1124,10 +1150,15 @@ export const spikeComboFor = (
       }
       children.push({ c, plan, next, lowerBound });
     }
+    if (children.length === 0) return false;
     children.sort((a, b) => a.lowerBound - b.lowerBound || a.c - b.c);
+    const part = share / children.length;
     for (const { c, plan, next } of children) {
       if (search.interrupted) break;
-      if (Math.round(next.result.cost + fixedAfter) > limit()) continue;
+      if (Math.round(next.result.cost + fixedAfter) > limit()) {
+        finish(part);
+        continue;
+      }
       const nextChoice = [...choice, c];
       const nextPlans = [
         ...plans,
@@ -1138,13 +1169,15 @@ export const spikeComboFor = (
         },
       ];
       if (!isLast) {
-        visit(g + 1, next, plan.coveredUntil, nextChoice, nextPlans);
+        visit(g + 1, next, plan.coveredUntil, nextChoice, nextPlans, part);
         // 貪欲にたどるときは、下限が最小の選び方だけを調べる。
-        if (mode === "dive") return;
+        if (mode === "dive") return true;
         continue;
       }
       evaluate(next, nextChoice, nextPlans);
+      finish(part);
     }
+    return true;
   };
 
   const start = typeof mode === "object" ? cloneSimState(initial) : initial;
@@ -1178,7 +1211,10 @@ export const spikeComboFor = (
       coveredUntil = plan.coveredUntil;
     }
     evaluate(start, choice, plans);
-  } else visit(0, start, Number.NEGATIVE_INFINITY, [], []);
+  } else {
+    visit(0, start, Number.NEGATIVE_INFINITY, [], [], 1);
+    if (report && !search.interrupted) report(1);
+  }
   const best = result.found;
   if (!best) return null;
 

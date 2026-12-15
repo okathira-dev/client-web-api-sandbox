@@ -4,7 +4,12 @@
 
 import { CAPACITY_EPSILON_GB, EVENT_RANKING_LIMIT } from "../consts/model";
 import { contextOf } from "./__fixtures__/context";
-import { analyzeEvents, rowCost } from "./eventAnalysis";
+import {
+  analyzeEvents,
+  prepareEventAnalysis,
+  rowCost,
+  searchEventCombo,
+} from "./eventAnalysis";
 import { buildEventDaily, type UsageEvent } from "./events";
 import {
   evenProfile,
@@ -292,6 +297,29 @@ describe("突発専用プランの併用案", () => {
     expect(
       yen(rowCost(analysis.best as NonNullable<typeof analysis.best>)),
     ).toBe(19800);
+  }, 60_000);
+
+  test("進み具合は減らずに 1 で終わり、報告を受けても結果は変わらない", () => {
+    const events = Array.from({ length: 12 }, (_, i) =>
+      extra(isoDay(i * 29), [1, 3, 2][i % 3] as number, 20, `e${i}`),
+    );
+    const ctx = contextOf();
+    const winner = createSteadyEvaluator(ctx)(2.78)[0] ?? null;
+    const draft = prepareEventAnalysis(2.78, events, ctx, winner);
+    const reports: number[] = [];
+    const withProgress = searchEventCombo(draft, ctx, undefined, (f) =>
+      reports.push(f),
+    );
+    const without = searchEventCombo(draft, ctx);
+    expect(reports.length).toBeGreaterThan(1);
+    expect(reports.every((f, i) => i === 0 || f >= (reports[i - 1] ?? 0))).toBe(
+      true,
+    );
+    expect(reports.every((f) => f >= 0 && f <= 1)).toBe(true);
+    expect(reports.at(-1)).toBe(1);
+    expect(withProgress.combo?.cost).toBe(without.combo?.cost);
+    expect(withProgress.combo?.choice).toEqual(without.combo?.choice);
+    expect(withProgress.nodesUsed).toBe(without.nodesUsed);
   }, 60_000);
 
   test("違う時点で手持ちが同じになった経路を、同じ状態として捨てない", () => {

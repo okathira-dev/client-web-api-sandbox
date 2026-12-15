@@ -31,6 +31,8 @@ const abortError = () => new DOMException("aborted", "AbortError");
 export const searchComboInWorker = (
   request: ComboRequest,
   signal: AbortSignal,
+  /** 探索の進み具合（0〜1、目安）を受け取る。 */
+  onProgress?: (fraction: number) => void,
 ): Promise<ComboSearchResult> =>
   new Promise<ComboSearchResult>((resolve, reject) => {
     if (signal.aborted) {
@@ -53,6 +55,10 @@ export const searchComboInWorker = (
     const handleMessage = (event: MessageEvent<ComboWorkerResponse>) => {
       const response = event.data;
       if (response.requestId !== requestId) return;
+      if (response.type === "progress") {
+        onProgress?.(response.fraction);
+        return;
+      }
       cleanup();
       if (response.type === "error") reject(new Error(response.message));
       else resolve(response.result);
