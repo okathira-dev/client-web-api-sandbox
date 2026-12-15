@@ -515,8 +515,8 @@ const bruteForceCombo = (
   ctx: PlanContext,
 ): RankKey | null => {
   const built = buildEventDaily(avg, events, ctx.horizonStart);
-  const profile = profileOfDaily(built.daily);
-  const normal = evenProfile(built.normalDailyGb, built.daily.length);
+  const profile = profileOfDaily(built.daily, built.exact);
+  const normal = evenProfile(built.normalDailyGb, built.daily.length, avg);
   const groups = buildStrategyGroups(ctx);
   const ranked = evaluateLiteral(profile, ctx, groups);
   const bases = new Map<string, LiteralEvaluation>(

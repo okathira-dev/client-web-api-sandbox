@@ -151,8 +151,12 @@ export const prepareEventAnalysis = (
   groups: readonly StrategyGroup[] = buildStrategyGroups(ctx),
 ): EventAnalysisDraft => {
   const built = buildEventDaily(avgMonthly, events, ctx.horizonStart);
-  const profile = profileOfDaily(built.daily);
-  const normalProfile = evenProfile(built.normalDailyGb, built.daily.length);
+  const profile = profileOfDaily(built.daily, built.exact);
+  const normalProfile = evenProfile(
+    built.normalDailyGb,
+    built.daily.length,
+    avgMonthly,
+  );
   const ranked = evaluateLiteral(profile, ctx, groups);
   const normalWinner = steadyWinner
     ? literalOfEvaluation(steadyWinner, profile, ctx, groups)

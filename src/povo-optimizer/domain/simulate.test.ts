@@ -168,3 +168,96 @@ describe("シミュレーション", () => {
     expect(resumed.wasteGb).toBeCloseTo(whole.wasteGb, 9);
   });
 });
+
+describe("厳密な境界判定", () => {
+  test.each([0, 3])("使い放題を%d日目に置いても最終日の不足分を買う", (day) => {
+    const state = initialSimState();
+    const profile = {
+      days: 33,
+      segments: [
+        { from: 0, to: 32, rate: 1.94 / 125 },
+        { from: 32, to: 33, rate: 80000 },
+      ],
+    };
+    const fill = rolling("fill", 1, 7, 330);
+    const scheduled = [
+      scheduledOf(rolling("bucket", 80000.45, 365, 1000), 0, 365),
+      scheduledOf(
+        rolling("free", Number.POSITIVE_INFINITY, 3, 100),
+        day,
+        day + 3,
+      ),
+    ];
+    advanceSim(state, profile, { scheduled, fill }, 32);
+    expect(state.lots[0]?.remaining).toBe(79999.99992);
+    advanceSim(state, profile, { scheduled: [], fill }, 33);
+    expect(state.result.cost).toBe(1430);
+    expect(state.result.fillBuys).toBe(1);
+  });
+  test("端数の期限を越えて使い切ると、次の期限にも端数が残る", () => {
+    const state = initialSimState();
+    const fill = rolling("fill", 5, 1, 100);
+    const scheduled = [
+      scheduledOf(rolling("one", 1, 1, 100), 0, 1),
+      scheduledOf(rolling("half", 0.5, 7, 100), 1, 8),
+    ];
+    advanceSim(state, profileOfDaily([3, 7]), { scheduled, fill }, 2);
+    // 1/3日に補充し、4/3日に失効。さらに1/14日で0.5GBを使い切る。
+    expect(state.lots[0]?.expiry).toBe(101 / 42);
+    expect(state.lots[0]?.remaining).toBeCloseTo(5 / 6, 12);
+  });
+  test("0.01GB刻みより細かい日量も正の不足を捨てない", () => {
+    expect(
+      simulate(evenProfile(1.0000000000000002, 1), {
+        scheduled: [],
+        fill: rolling("one", 1, 1, 100),
+      }).buys,
+    ).toBe(2);
+  });
+});
+
+describe("使い放題のまとめ買い", () => {
+  test.each([1, 2, 7])(
+    "有効期間%d日で日量の変化・無使用日・予定購入をまたいでも記録時と一致する",
+    (validity) => {
+      const profile = profileOfDaily([
+        3, 7, 0.1, 4, 0, 0, 1, 3, 8, 7, 6, 0, 1, 5,
+      ]);
+      const policy = {
+        scheduled: [
+          scheduledOf(rolling("first", 1, 7, 100), 0, 7),
+          scheduledOf(rolling("later", 2, 1, 100), 8, 9),
+        ],
+        fill: rolling("free", Number.POSITIVE_INFINITY, validity, 330),
+      };
+      const state = initialSimState(),
+        recorded = initialSimState();
+      for (const end of [1, 4, 7, 11, 14]) {
+        const part = {
+          ...policy,
+          scheduled: policy.scheduled.filter(
+            (p) => p.day >= state.t && p.day < end,
+          ),
+        };
+        advanceSim(state, profile, part, end);
+        advanceSim(recorded, profile, part, end, { record: true });
+        expect(state).toEqual({
+          ...recorded,
+          result: { ...recorded.result, purchases: [] },
+        });
+      }
+    },
+  );
+});
+
+test("2日券が日量変更をまたいで区間末ちょうどに失効しても、再開前のロットは一致する", () => {
+  const profile = profileOfDaily([1, 2]);
+  const policy = {
+    scheduled: [],
+    fill: rolling("two", Number.POSITIVE_INFINITY, 2, 330),
+  };
+  const state = initialSimState();
+  advanceSim(state, profile, policy, 2);
+  expect(state.lots.map((lot) => lot.expiry)).toEqual([2]);
+  expect(state.result.fillBuys).toBe(1);
+});

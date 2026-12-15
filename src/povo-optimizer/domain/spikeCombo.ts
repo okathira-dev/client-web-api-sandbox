@@ -17,7 +17,6 @@
  */
 
 import {
-  CAPACITY_EPSILON_GB,
   COMBO_DEDICATED_DENSE_COUNT,
   COMBO_UNLIMITED_DENSE_DAYS,
   REACHED_STATE_LIMIT,
@@ -26,6 +25,17 @@ import { type CarryBound, createCarryBound } from "./carryBound";
 import { type ComboBound, futureCostLowerBound } from "./comboBound";
 import { type CreditBound, creditCostLowerBound } from "./creditBound";
 import type { BuiltDaily } from "./events";
+import {
+  add,
+  compare,
+  type Exact,
+  keyOf,
+  mul,
+  quotient,
+  sub,
+  units,
+  valueOfExact,
+} from "./exact";
 import {
   advanceSim,
   cloneSimState,
@@ -54,8 +64,12 @@ export type SpikeGroup = {
   /** 集計期間の何日目から何日目まで（両端を含む）。 */
   from: number;
   to: number;
-  /** 各日の跳ね分（GB）。 */
+  /** 各日の跳ね分（GB）。exact.daily を数値にしたもので、表示と見積もりに使う。 */
   excess: number[];
+  /** 各日の跳ね分の厳密な値（1 GB を scale 単位とする）。跳ねた日とその大きさの順はこちらで決める。 */
+  exact: { scale: number; daily: Exact[] };
+  /** 跳ねた日（跳ね分が 0 より大きい日）。集計期間の何日目か、昇順。 */
+  spikeDays: number[];
   daysWithExcess: number;
   totalExcessGb: number;
 };
@@ -73,21 +87,36 @@ export const spikeGroupsOf = (built: BuiltDaily): SpikeGroup[] => {
     if (last && from <= last[1] + 1) last[1] = Math.max(last[1], to);
     else merged.push([from, to]);
   }
+  const { scale, normal, daily } = built.exact;
   const groups: SpikeGroup[] = [];
   for (const [from, to] of merged) {
     const excess: number[] = [];
-    let daysWithExcess = 0;
-    let totalExcessGb = 0;
+    const exact = { scale, daily: [] as Exact[] };
+    const spikeDays: number[] = [];
+    let total: Exact = 0;
     for (let d = from; d <= to; d++) {
-      const value = Math.max(0, (built.daily[d] ?? 0) - built.normalDailyGb);
-      excess.push(value);
-      if (value > CAPACITY_EPSILON_GB) {
-        daysWithExcess += 1;
-        totalExcessGb += value;
+      // 跳ねた日かどうかは、浮動小数の差や誤差の幅ではなく、厳密な日量の差の符号で決める。
+      const delta = sub(daily[d] as Exact, normal);
+      if (compare(delta, 0) > 0) {
+        exact.daily.push(delta);
+        excess.push(valueOfExact(delta) / scale);
+        spikeDays.push(d);
+        total = add(total, delta);
+      } else {
+        exact.daily.push(0);
+        excess.push(0);
       }
     }
-    if (daysWithExcess > 0) {
-      groups.push({ from, to, excess, daysWithExcess, totalExcessGb });
+    if (spikeDays.length > 0) {
+      groups.push({
+        from,
+        to,
+        excess,
+        exact,
+        spikeDays,
+        daysWithExcess: spikeDays.length,
+        totalExcessGb: valueOfExact(total) / scale,
+      });
     }
   }
   return groups;
@@ -169,26 +198,25 @@ const countsByDay = (
     if (count > 0) counts.set(day, (counts.get(day) ?? 0) + count);
   };
   for (const purchase of purchases) {
-    if (purchase.count <= 1 || purchase.interval <= 0) {
-      add(offset + Math.floor(purchase.at + 1e-9), purchase.count);
+    const at = purchase.exactAt ?? purchase.at;
+    const interval = purchase.exactInterval ?? purchase.interval;
+    let day = quotient(at, 1);
+    if (purchase.count <= 1 || interval === 0) {
+      add(offset + day, purchase.count);
       continue;
     }
-    // i 本目は at + i × interval に買う。日ごとの本数を区間で数える。
-    const last = purchase.at + (purchase.count - 1) * purchase.interval;
-    for (
-      let day = Math.floor(purchase.at + 1e-9);
-      day <= Math.floor(last + 1e-9);
-      day++
-    ) {
-      const first = Math.max(
-        0,
-        Math.ceil((day - purchase.at) / purchase.interval - 1e-9),
-      );
+    // 日の終わりより前に始まった本数を、端数の購入時刻から厳密に数える。
+    let first = 0;
+    while (first < purchase.count) {
+      const duration = sub(day + 1, at);
+      const q = quotient(duration, interval);
       const end = Math.min(
         purchase.count,
-        Math.ceil((day + 1 - purchase.at) / purchase.interval - 1e-9),
+        compare(mul(q, interval), duration) < 0 ? q + 1 : q,
       );
       add(offset + day, end - first);
+      first = end;
+      day++;
     }
   }
   return counts;
@@ -200,7 +228,7 @@ const dedicatedInjections = (
   topping: RollingTopping,
 ): ScheduledPurchase[] => {
   const sim = simulate(
-    profileOfDaily(group.excess),
+    profileOfDaily(group.excess, group.exact),
     { scheduled: [], fill: topping },
     { record: true },
   );
@@ -260,11 +288,14 @@ export const spikeOptionsOf = (
 ): SpikeOption[][] => {
   const rolling = ctx.toppings.filter(isRolling);
   return groups.map((group) => {
-    // 跳ね分が大きい順（同じなら早い日から）。
-    const ranked = group.excess
-      .map((value, i) => ({ day: group.from + i, value }))
-      .filter(({ value }) => value > CAPACITY_EPSILON_GB)
-      .sort((a, b) => b.value - a.value || a.day - b.day);
+    // 跳ね分が大きい順（同じなら早い日から）。数学的に同じ跳ね分が浮動小数の末尾で前後しないよう、
+    // 厳密な値で比べる。
+    const ranked = group.spikeDays
+      .map((day) => ({
+        day,
+        value: group.exact.daily[day - group.from] as Exact,
+      }))
+      .sort((a, b) => compare(b.value, a.value) || a.day - b.day);
     const options: SpikeOption[] = [{ kind: "absorb" }];
     for (const topping of rolling) {
       if (isUnlimited(topping)) {
@@ -364,9 +395,7 @@ type GroupPlan = {
  * covered は、その期間の跳ねた日がすべて前の期間の使い放題で覆われているか。
  */
 const isCoveredBy = (group: SpikeGroup, coveredUntil: number) =>
-  group.excess.every(
-    (value, i) => value <= CAPACITY_EPSILON_GB || group.from + i < coveredUntil,
-  );
+  (group.spikeDays[group.spikeDays.length - 1] as number) < coveredUntil;
 
 const planOf = (
   group: SpikeGroup,
@@ -394,14 +423,11 @@ const planOf = (
     until = Math.max(until, day + validity);
   }
   // 置いた使い放題の有効期間に入らない跳ねた日が残れば、一部だけ別に買う案。
-  const partial = group.excess.some((value, i) => {
-    const day = group.from + i;
-    return (
-      value > CAPACITY_EPSILON_GB &&
+  const partial = group.spikeDays.some(
+    (day) =>
       day >= coveredUntil &&
-      !injections.some((p) => p.day <= day && day < p.expiryDay)
-    );
-  });
+      !injections.some((p) => p.day <= day && day < p.expiryDay),
+  );
   return { injections, covered, partial, coveredUntil: until };
 };
 
@@ -452,14 +478,21 @@ const cumulativeUsageOf = (profile: UsageProfile) => {
   };
 };
 
-/**
- * 期限までに使い切れない分の余裕（GB）。残量が「期限までの使用量＋この値」以上のバケットは、
- * 期限まで尽きないので、残量がいくつでもこの先の購入は同じになる。
- */
-const SURPLUS_MARGIN_GB = 0.01;
-/** 「手持ちだけで年末まで空にならない」を確かめるとき、誤差で取り違えないよう手持ちから引く量。 */
-const NO_FILL_MARGIN_GB = 1e-6;
-
+// 整数日までの累積需要。端数の期限は翌日の始めまで含めて余裕を判定する。
+const totals = new WeakMap<UsageProfile, Exact[]>();
+const demandOf = (profile: UsageProfile) => {
+  const cached = totals.get(profile);
+  if (cached) return cached;
+  const values: Exact[] = [0];
+  profile.segments.forEach((segment, i) => {
+    const rate =
+      profile.rates?.[i] ?? units(segment.rate, profile.scale ?? 3000);
+    for (let day = segment.from; day < segment.to; day++)
+      values.push(add(values[day] as Exact, rate));
+  });
+  totals.set(profile, values);
+  return values;
+};
 /**
  * 期間の終わりのシミュレーションの状態の署名。手持ちのバケット・次の期間にかかる使い放題の期限・
  * 案から除く条件（すべて吸収か、補充を買ったか、不足があるか）が同じなら、この先の購入は同じになる。
@@ -470,24 +503,27 @@ const stateSignature = (
   coveredUntil: number,
   end: number,
   allAbsorb: boolean,
-  usageUntil: (x: number) => number,
+  demand: Exact[],
 ) => {
-  // 期限が同じとき、先に入れたロットから消費する。使い切り判定もロット単位なので並びを残す。
-  // 価格・容量・有効期間は持ち越しの見積もりにしか使わず、順位には関係しないので比べない。
-  const now = usageUntil(state.t);
-  // 次の消費に入る前に失効する分は、廃棄量にしか影響しない。
-  const lots = state.lots
-    .filter((lot) => lot.expiry > state.t)
-    .map((lot) => {
-      if (lot.unlimited) return `${lot.expiry}:u`;
-      const usable = usageUntil(lot.expiry) - now + SURPLUS_MARGIN_GB;
-      return `${lot.expiry}:${lot.remaining >= usable ? "full" : lot.remaining}`;
-    })
-    .join(",");
-  const flags = [allAbsorb, state.result.fillBuys > 0]
-    .map((flag) => (flag ? 1 : 0))
-    .join("");
-  return `${state.t}:${state.segment}:${state.result.shortageGb}|${coveredUntil > end ? coveredUntil : ""}|${flags}|${lots}`;
+  // 不足のある枝は呼び出し前に除外済み。区間番号で時刻と需要が決まる。
+  let key = `${state.segment}:${coveredUntil > end ? coveredUntil : 0}:${allAbsorb ? 1 : 0}${state.result.fillBuys ? 1 : 0}`;
+  for (const lot of state.lots) {
+    const expiry = lot.deadline as Exact;
+    if (compare(expiry, end) <= 0) continue;
+    key += `|${keyOf(expiry)}:`;
+    if (lot.unlimited) {
+      key += "u";
+      continue;
+    }
+    const day = typeof expiry === "number" ? expiry : quotient(expiry, 1) + 1;
+    const usable = sub(
+      (demand[day] ?? demand[demand.length - 1]) as Exact,
+      demand[end] as Exact,
+    );
+    const ticks = lot.ticks as Exact;
+    key += compare(ticks, usable) >= 0 ? "full" : keyOf(ticks);
+  }
+  return key;
 };
 
 /**
@@ -502,20 +538,22 @@ const coverIndexOf = (
   profile: UsageProfile,
 ) => {
   if (injections.length === 0) return Number.POSITIVE_INFINITY;
-  // 誤差で取り違えないよう、容量を少し減らして確かめる。
-  const reduced = injections.map((p) => ({
-    ...p,
-    capacityGb: p.capacityGb - NO_FILL_MARGIN_GB / (p.count ?? 1),
-  }));
+  // 最後の期間の開始と全購入の失効より後に需要があれば、どの期間からも年末までは賄えない。
+  let last = (groups[groups.length - 1] as SpikeGroup).from;
+  for (const purchase of injections) last = Math.max(last, purchase.expiryDay);
+  if (last < profile.days) {
+    const demand = demandOf(profile);
+    if (compare(demand[last] as Exact, demand[profile.days] as Exact) < 0)
+      return Number.POSITIVE_INFINITY;
+  }
   const coversFrom = (k: number) => {
     const state = initialSimState();
-    const none = { scheduled: [], fill: null };
-    advanceSim(state, profile, none, (groups[k] as SpikeGroup).from);
-    state.result.shortageGb = 0;
+    // ここまでは別の手持ちで賄う仮定。購入列は失効分も含めて再開時に渡す。
+    state.t = (groups[k] as SpikeGroup).from;
     advanceSim(
       state,
       profile,
-      { scheduled: reduced, fill: null },
+      { scheduled: injections, fill: null },
       profile.days,
     );
     return state.result.shortageGb === 0;
@@ -602,13 +640,10 @@ const variantsOf = (
   coveredUntil: number,
   end: number,
   fixed: ScheduledPurchase[],
-  choice?: number,
 ) => {
   const candidates = isCoveredBy(group, coveredUntil)
     ? [0]
-    : choice === undefined
-      ? Array.from(list.keys())
-      : [choice];
+    : Array.from(list.keys());
   const seen = new Set<string>();
   const variants: Variant[] = [];
   for (const c of candidates) {
@@ -778,6 +813,79 @@ const canImprove = (
   return possible(0, need, cost, buys, boughtGb);
 };
 
+// 同じ元の買い方で何通りも下見するので、共通の予定と最初の期間までの状態を再利用する。
+const prepareSchedule = (
+  base: LiteralEvaluation,
+  profile: UsageProfile,
+  groups: readonly SpikeGroup[],
+  options: readonly SpikeOption[][],
+) => {
+  const baseScheduled = [...base.policy.scheduled].sort(
+    (a, b) => a.day - b.day,
+  );
+  const ends = groups.map((_, g) => groups[g + 1]?.from ?? profile.days);
+  const scheduledIn = (from: number, to: number) =>
+    baseScheduled.filter((p) => p.day >= from && p.day < to);
+  // 期間 g の終わりより後に残る、元の買い方の予定購入とその代金。
+  const futureScheduled = ends.map((end) =>
+    baseScheduled.filter((p) => p.day >= end),
+  );
+  const remainingFixed = futureScheduled.map(costOf);
+  const variants = groups.map(() => new Map<number, Variant[]>());
+  const fixed = groups.map((group, g) =>
+    scheduledIn(group.from, ends[g] as number),
+  );
+  const fixedCosts = fixed.map(costOf);
+
+  const initial = initialSimState();
+  advanceSim(
+    initial,
+    profile,
+    {
+      scheduled: scheduledIn(0, (groups[0] as SpikeGroup).from),
+      fill: base.policy.fill,
+    },
+    (groups[0] as SpikeGroup).from,
+  );
+
+  return {
+    profile,
+    groups,
+    options,
+    baseScheduled,
+    ends,
+    futureScheduled,
+    remainingFixed,
+    fixed,
+    fixedCosts,
+    initial,
+    usageUntil: cumulativeUsageOf(profile),
+    variants,
+  };
+};
+const schedules = new WeakMap<
+  LiteralEvaluation,
+  ReturnType<typeof prepareSchedule>
+>();
+const scheduleFor = (
+  base: LiteralEvaluation,
+  profile: UsageProfile,
+  groups: readonly SpikeGroup[],
+  options: readonly SpikeOption[][],
+) => {
+  const cached = schedules.get(base);
+  if (
+    cached &&
+    cached.profile === profile &&
+    cached.groups === groups &&
+    cached.options === options
+  )
+    return cached;
+  const schedule = prepareSchedule(base, profile, groups, options);
+  schedules.set(base, schedule);
+  return schedule;
+};
+
 /**
  * 元の買い方 base に別のバケットを足した案のうち、search.incumbent より上位のものを探す。
  * 見つけたら search.incumbent を更新して返す。元の買い方で吸収するより円単位で安いものだけを採る。
@@ -793,17 +901,17 @@ export const spikeComboFor = (
   const first = groups[0];
   if (!first) return null;
   const fill = base.policy.fill;
-  const baseScheduled = [...base.policy.scheduled].sort(
-    (a, b) => a.day - b.day,
-  );
-  const ends = groups.map((_, g) => groups[g + 1]?.from ?? profile.days);
-  const scheduledIn = (from: number, to: number) =>
-    baseScheduled.filter((p) => p.day >= from && p.day < to);
-  // 期間 g の終わりより後に残る、元の買い方の予定購入とその代金。
-  const futureScheduled = ends.map((end) =>
-    baseScheduled.filter((p) => p.day >= end),
-  );
-  const remainingFixed = futureScheduled.map(costOf);
+  const {
+    baseScheduled,
+    ends,
+    futureScheduled,
+    remainingFixed,
+    fixed,
+    fixedCosts,
+    initial,
+    usageUntil,
+    variants,
+  } = scheduleFor(base, profile, groups, options);
   const order = base.order + 0.5;
   const limit = () =>
     Math.min(
@@ -823,7 +931,7 @@ export const spikeComboFor = (
   // 上限を超えた買い方は、ここから先で同じ買い方として除かれることがない。
   const keep =
     1 + search.excluded.filter((key) => Math.round(key.cost) <= limit()).length;
-  const usageUntil = cumulativeUsageOf(profile);
+  const demand = demandOf(profile);
   const ceiling = Math.min(
     search.maxCost,
     search.incumbent?.cost ?? Number.POSITIVE_INFINITY,
@@ -838,12 +946,6 @@ export const spikeComboFor = (
   }
   const prepare = reached ? search.carry?.(base.policy, limit()) : undefined;
   const startCount = search.nodesUsed;
-  const variants = groups.map(() => new Map<number, Variant[]>());
-  const fixed = groups.map((group, g) =>
-    scheduledIn(group.from, ends[g] as number),
-  );
-  const fixedCosts = fixed.map(costOf);
-
   // 再帰の中で更新するので、入れ物に持つ。
   const result: {
     found: {
@@ -853,6 +955,34 @@ export const spikeComboFor = (
       plans: GroupPlan[];
     } | null;
   } = { found: null };
+
+  const evaluate = (
+    next: SimState,
+    nextChoice: number[],
+    nextPlans: GroupPlan[],
+  ) => {
+    const sim = finishSim(next, profile);
+    // 賄えない組み合わせ、すべて吸収（元の買い方そのもの）、別のバケットだけで1年を賄う
+    // 組み合わせ（別の買い方と同じ）は除く。
+    if (sim.shortageGb > 0) return;
+    if (!nextChoice.some((x) => x !== 0)) return;
+    if (baseScheduled.length === 0 && sim.fillBuys === 0) return;
+    const key: RankKey = {
+      cost: sim.cost + base.primeCost,
+      buys: sim.buys,
+      boughtGb: sim.boughtGb,
+      order,
+    };
+    if (Math.round(key.cost) > limit()) return;
+    if (search.excluded.some((other) => samePurchasesAs(key, other))) {
+      return;
+    }
+    if (search.incumbent && compareRankKeys(key, search.incumbent) >= 0) {
+      return;
+    }
+    search.incumbent = key;
+    result.found = { key, sim, choice: nextChoice, plans: nextPlans };
+  };
 
   let checked: RankKey | null = null;
   let exhausted = false;
@@ -903,9 +1033,6 @@ export const spikeComboFor = (
       reach = g;
       if (state.lots.length > 0) {
         const probe = cloneSimState(state);
-        for (const lot of probe.lots) {
-          if (!lot.unlimited) lot.remaining -= NO_FILL_MARGIN_GB;
-        }
         const none = { scheduled: [], fill: null };
         while (reach < groups.length) {
           advanceSim(probe, profile, none, ends[reach] as number);
@@ -922,14 +1049,7 @@ export const spikeComboFor = (
     const stamp = Math.max(group.from, coveredUntil);
     let plansHere = cache.get(stamp);
     if (!plansHere) {
-      plansHere = variantsOf(
-        group,
-        list,
-        coveredUntil,
-        end,
-        fixed[g] ?? [],
-        typeof mode === "object" ? (mode.path[g] ?? 0) : undefined,
-      );
+      plansHere = variantsOf(group, list, coveredUntil, end, fixed[g] ?? []);
       cache.set(stamp, plansHere);
     }
     for (const { c, plan, cost, scheduled } of plansHere) {
@@ -964,7 +1084,7 @@ export const spikeComboFor = (
         },
         end,
       );
-      if (next.result.shortageGb > CAPACITY_EPSILON_GB) continue;
+      if (next.result.shortageGb > 0) continue;
       const paid = next.result.cost + fixedAfter;
       if (Math.round(paid) > limit()) continue;
       // 線形計画と補充本数の見積もりは探索順に使う。誤差で同額の枝を捨てない。
@@ -998,7 +1118,7 @@ export const spikeComboFor = (
           plan.coveredUntil,
           end,
           c === 0 && choice.every((x) => x === 0),
-          usageUntil,
+          demand,
         )}`;
         if (alreadyReached(reached, key, next, keep)) continue;
       }
@@ -1023,38 +1143,42 @@ export const spikeComboFor = (
         if (mode === "dive") return;
         continue;
       }
-      const sim = finishSim(next, profile);
-      // 賄えない組み合わせ、すべて吸収（元の買い方そのもの）、別のバケットだけで1年を賄う
-      // 組み合わせ（別の買い方と同じ）は除く。
-      if (sim.shortageGb > CAPACITY_EPSILON_GB) continue;
-      if (!nextChoice.some((x) => x !== 0)) continue;
-      if (baseScheduled.length === 0 && sim.fillBuys === 0) continue;
-      const key: RankKey = {
-        cost: sim.cost + base.primeCost,
-        buys: sim.buys,
-        boughtGb: sim.boughtGb,
-        order,
-      };
-      if (Math.round(key.cost) > limit()) continue;
-      if (search.excluded.some((other) => samePurchasesAs(key, other))) {
-        continue;
-      }
-      if (search.incumbent && compareRankKeys(key, search.incumbent) >= 0) {
-        continue;
-      }
-      search.incumbent = key;
-      result.found = { key, sim, choice: nextChoice, plans: nextPlans };
+      evaluate(next, nextChoice, nextPlans);
     }
   };
 
-  const start = initialSimState();
-  advanceSim(
-    start,
-    profile,
-    { scheduled: scheduledIn(0, first.from), fill },
-    first.from,
-  );
-  visit(0, start, Number.NEGATIVE_INFINITY, [], []);
+  const start = typeof mode === "object" ? cloneSimState(initial) : initial;
+  if (typeof mode === "object") {
+    // 経路指定の下見には分岐がない。同じ状態を進め、区間ごとの複製と候補表の生成を省く。
+    let coveredUntil = Number.NEGATIVE_INFINITY;
+    const choice: number[] = [];
+    const plans: GroupPlan[] = [];
+    for (const [g, group] of groups.entries()) {
+      const c = isCoveredBy(group, coveredUntil) ? 0 : (mode.path[g] ?? 0);
+      const plan = planOf(group, options[g]?.[c] as SpikeOption, coveredUntil);
+      const after = (remainingFixed[g] ?? 0) + base.primeCost;
+      if (
+        start.result.cost +
+          after +
+          (fixedCosts[g] ?? 0) +
+          costOf(plan.injections) >
+        limit()
+      )
+        return null;
+      const end = ends[g] as number;
+      const extra = forSimulation(plan, end);
+      const scheduled = fixed[g]?.length
+        ? [...(fixed[g] as ScheduledPurchase[]), ...extra]
+        : extra;
+      advanceSim(start, profile, { scheduled, fill }, end);
+      if (start.result.shortageGb > 0 || start.result.cost + after > limit())
+        return null;
+      choice.push(c);
+      plans.push(plan);
+      coveredUntil = plan.coveredUntil;
+    }
+    evaluate(start, choice, plans);
+  } else visit(0, start, Number.NEGATIVE_INFINITY, [], []);
   const best = result.found;
   if (!best) return null;
 

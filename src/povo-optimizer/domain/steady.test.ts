@@ -141,3 +141,14 @@ describe("定常値の閉形式", () => {
     expect(result.wasteGb).toBeGreaterThan(20);
   });
 });
+
+test("月39.45GBで補充の余りがちょうど不足量に達した年は買い足さない", () => {
+  const metrics = annualBaseSteady(
+    toppingOf("120g365"),
+    toppingOf("360g365"),
+    dailyOf(39.45),
+    39.45,
+  );
+  // 年479.975GB、不足359.975GB、1回ごとに0.025GB繰り越す。
+  expect(metrics.fillBuys).toBe(14399 / 14400);
+});

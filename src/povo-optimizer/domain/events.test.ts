@@ -40,3 +40,22 @@ describe("突発利用イベント", () => {
     expect(built.deltaGb).toBeCloseTo(3 - 0.1, 9);
   });
 });
+test("日量や月量の入力から求めた期間合計を、日数を変えても正確に保つ", () => {
+  const built = buildEventDaily(
+    0,
+    [
+      event({
+        days: 1,
+        totalGb: 0.1 * 3,
+        source: { value: 0.1, days: 3, period: 1 },
+      }),
+      event({
+        days: 1,
+        totalGb: (1 / 30) * 3,
+        source: { value: 1, days: 3, period: 30 },
+      }),
+    ],
+    "2026-12-01",
+  );
+  expect(built.exact.daily[0]).toBe(1200);
+});

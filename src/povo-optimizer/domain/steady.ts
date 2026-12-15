@@ -6,7 +6,8 @@
  * （ベースより期限が早いため）という性質を使う。
  */
 
-import { CAPACITY_EPSILON_GB, DAYS_PER_YEAR } from "../consts/model";
+import { DAYS_PER_MONTH, DAYS_PER_YEAR } from "../consts/model";
+import { compare, div, mul, quotient, sub, units, valueOfExact } from "./exact";
 import type { RollingTopping } from "./types";
 
 export type SteadyMetrics = {
@@ -74,33 +75,42 @@ export const annualBaseSteady = (
   base: { capacityGb: number; price: number },
   fill: RollingTopping,
   dailyGb: number,
+  monthly?: number,
 ): SteadyMetrics => {
-  const usage = dailyGb * DAYS_PER_YEAR;
-  if (usage <= base.capacityGb + CAPACITY_EPSILON_GB) {
+  // G と τ に共通の日量を掛け、時間の差が小さい場合も周期を厳密に決める。
+  const rate =
+    monthly === undefined
+      ? units(dailyGb, 3000)
+      : div(units(monthly, 3000), DAYS_PER_MONTH);
+  const gap = sub(mul(rate, DAYS_PER_YEAR), units(base.capacityGb, 3000));
+  if (compare(gap, 0) <= 0) {
     return {
       cost: base.price,
       buys: 1,
       fillBuys: 0,
       boughtGb: base.capacityGb,
-      wasteGb: base.capacityGb - usage,
+      wasteGb: -valueOfExact(gap) / 3000,
     };
   }
-  const gapDays = DAYS_PER_YEAR - base.capacityGb / dailyGb;
-  const tau = coverageDaysOf(fill, dailyGb);
+  const limit = mul(rate, fill.period.days);
+  const capacity = isUnlimited(fill) ? limit : units(fill.capacityGb, 3000);
+  const supply = compare(capacity, limit) < 0 ? capacity : limit;
+  const surplus = sub(supply, gap);
   let fillBuys: number;
   let baseWasteGb: number;
-  if (tau <= gapDays + 1e-9) {
-    fillBuys = gapDays / tau;
+  if (compare(surplus, 0) <= 0) {
+    fillBuys = valueOfExact(div(gap, supply));
     baseWasteGb = 0;
   } else {
-    const k = Math.ceil(gapDays / (tau - gapDays) - 1e-9);
+    const q = quotient(gap, surplus);
+    const k = compare(mul(q, surplus), gap) < 0 ? q + 1 : q;
     fillBuys = k / (k + 1);
-    baseWasteGb = (dailyGb * (k * (tau - gapDays) - gapDays)) / (k + 1);
+    baseWasteGb = valueOfExact(sub(mul(k, surplus), gap)) / 3000 / (k + 1);
   }
   const unlimited = isUnlimited(fill);
   const fillWasteGb = unlimited
     ? 0
-    : fillBuys * Math.max(0, fill.capacityGb - dailyGb * tau);
+    : (fillBuys * valueOfExact(sub(capacity, supply))) / 3000;
   return {
     cost: base.price + fillBuys * fill.price,
     buys: 1 + fillBuys,

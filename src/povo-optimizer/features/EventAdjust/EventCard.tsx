@@ -159,7 +159,7 @@ export const EventCard = ({
           max={EVENT_MAX_TOTAL_GB}
           rangeText={`0〜${formatLimit(EVENT_MAX_TOTAL_GB)}GB`}
           fullWidth
-          onCommit={(totalGb) => patch({ totalGb })}
+          onCommit={(totalGb) => patch({ totalGb, source: undefined })}
         />
         <NumberField
           label="1日あたり"
@@ -170,7 +170,12 @@ export const EventCard = ({
           max={maxPerDay}
           rangeText={`0〜${formatLimit(maxPerDay)}GB/日`}
           fullWidth
-          onCommit={(value) => patch({ totalGb: value * event.days })}
+          onCommit={(value) =>
+            patch({
+              totalGb: value * event.days,
+              source: { value, days: event.days, period: 1 },
+            })
+          }
         />
         <NumberField
           label="月あたりに換算"
@@ -182,7 +187,10 @@ export const EventCard = ({
           rangeText={`0〜${formatLimit(maxPerMonth)}GB/月`}
           fullWidth
           onCommit={(value) =>
-            patch({ totalGb: (value / DAYS_PER_MONTH) * event.days })
+            patch({
+              totalGb: (value / DAYS_PER_MONTH) * event.days,
+              source: { value, days: event.days, period: DAYS_PER_MONTH },
+            })
           }
         />
       </Box>

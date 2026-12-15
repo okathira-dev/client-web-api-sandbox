@@ -57,7 +57,7 @@ type Demand = {
  */
 type CapSpec = number | readonly (readonly [number, number])[];
 type Row = Float64Array;
-type Item = { cost: number; supply: Row };
+type Item = { cost: number; supply: Row; failed: number; passed: number };
 type Table = { rows: Row[]; items: Item[]; start: number; minimum: Row };
 type Test = (candidate: number, money: number) => boolean;
 /**
@@ -257,14 +257,17 @@ const addChoices = (
   const next = rows.map((row) => row.slice()); // 吸収
   const work = new Float64Array(size);
   const seen: Row[] = [];
-  for (const { cost, supply } of [...items].sort((a, b) => a.cost - b.cost)) {
-    if (
-      cost >= size ||
-      seen.some((other) =>
-        other.every((v, k) => k < start || v >= (supply[k] as number)),
-      )
-    )
-      continue;
+  candidate: for (const { cost, supply } of [...items].sort(
+    (a, b) => a.cost - b.cost,
+  )) {
+    if (cost >= size) continue;
+    // この期間より前の列は比較しない。どこか1列でも上回れば次の既存候補を調べる。
+    for (const other of seen) {
+      let k = start;
+      while (k < supply.length && (other[k] as number) >= (supply[k] as number))
+        k++;
+      if (k === supply.length) continue candidate;
+    }
     seen.push(supply);
     let k = rows.length - 1;
     while (k >= start && !supply[k]) k--;
@@ -306,10 +309,15 @@ const buildTables = (
     if (fill) addFill(rows, cuts, j, d, fill, step);
     const g = starts.indexOf(j);
     if (g < 0) continue;
-    const items = (groups[g] as CarryGroup).choices.map((ps) => ({
-      cost: priceOf(ps, step),
-      supply: Float64Array.from(cuts, (t) => supplyOf(d, ps, t)),
-    }));
+    const items = (groups[g] as CarryGroup).choices.map((ps) => {
+      const supply = new Float64Array(cuts.length);
+      // start より前と、全購入が失効した後の列は使わない。
+      let expiry = 0;
+      for (const p of ps) expiry = Math.max(expiry, p.expiryDay);
+      for (let k = j; k < cuts.length && (cuts[k] as number) < expiry; k++)
+        supply[k] = supplyOf(d, ps, cuts[k] as number);
+      return { cost: priceOf(ps, step), supply, failed: -1, passed: size };
+    });
     const next = addChoices(rows, items, j, size);
     tables[g] = { rows, items, start: j, minimum: next[j] as Row };
     rows = next;
@@ -351,34 +359,68 @@ const detailedTest = (
     const { rows, start, items, minimum } = tables[g] as Table;
     const fixed = scheduled[g] as Row;
     const first = cuts[start] as number;
+    const held = heldAt(d, state, first);
     if (
       (minimum[Math.floor(money / step)] ?? 0) >
-      (fixed[start] as number) + heldAt(d, state, first) + d.margin
+      (fixed[start] as number) + held + d.margin
     )
       return false;
-    // 期限より後の区切りにこのロットを加える必要はない。
-    const supply = fixed.slice();
+    // 次の区切りまで手持ちが残らなければ、2列目以降は候補と残り予算だけで決まる。
+    // 先頭列で予定と複数ロットを足すときは、加算順を保つため従来どおり1本ずつ加える。
+    const second = cuts[start + 1] ?? d.days;
+    let supply: Row | undefined;
     for (const lot of state.lots) {
-      for (
-        let k = start;
-        k < cuts.length && (cuts[k] as number) < lot.expiry;
-        k++
+      if (lot.expiry <= first) continue;
+      if (
+        lot.expiry > second ||
+        (state.lots.length > 1 && fixed[start] !== 0)
       ) {
-        supply[k] =
-          (supply[k] as number) +
-          d.credit(lot.remaining, cuts[k] as number, lot.expiry);
+        supply = fixed.slice();
+        break;
       }
     }
+    if (supply) {
+      for (const lot of state.lots) {
+        for (
+          let k = start;
+          k < cuts.length && (cuts[k] as number) < lot.expiry;
+          k++
+        ) {
+          supply[k] =
+            (supply[k] as number) +
+            d.credit(lot.remaining, cuts[k] as number, lot.expiry);
+        }
+      }
+    }
+    const initial = supply
+      ? (supply[start] as number)
+      : (fixed[start] as number) + held;
     return (c, left) => {
       const b = Math.floor(left / step);
-      const amounts = (items[c] as Item).supply;
-      for (let k = start; k < cuts.length; k++) {
+      const item = items[c] as Item;
+      const amounts = item.supply;
+      if (
+        ((rows[start] as Row)[b] ?? 0) >
+        initial + (amounts[start] as number) + d.margin
+      )
+        return false;
+      // 表の各行は予算に対して単調非増加。初期行の性質は、一定額のシフトと
+      // 定数の加減、min・max しか使わない addFill と addChoices でも保たれる。
+      // 2列目以降が手持ちなしで通れば、非負の手持ちを加えても通る。
+      // 手持ちなしで落ちた予算の再利用は、同じく手持ちなしの場合だけ。
+      if (b >= item.passed) return true;
+      if (!supply && b <= item.failed) return false;
+      const available = supply ?? fixed;
+      for (let k = start + 1; k < cuts.length; k++) {
         if (
           ((rows[k] as Row)[b] ?? 0) >
-          (supply[k] as number) + (amounts[k] as number) + d.margin
-        )
+          (available[k] as number) + (amounts[k] as number) + d.margin
+        ) {
+          if (!supply) item.failed = b;
           return false;
+        }
       }
+      if (!supply) item.passed = b;
       return true;
     };
   };

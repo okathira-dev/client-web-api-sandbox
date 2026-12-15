@@ -12,7 +12,6 @@
 
 import { PRIME_STANDALONE_ANNUAL_JPY } from "../consts/catalog";
 import {
-  CAPACITY_EPSILON_GB,
   DAYS_PER_YEAR,
   SUBSCRIPTION_DELIVERIES_PER_YEAR,
   SUBSCRIPTION_STEADY_YEARS,
@@ -214,7 +213,7 @@ const makeEvaluation = (
   ctx: PlanContext,
 ): Evaluation => {
   const isRepeat = group.kind === "repeat";
-  const fillUsed = isRepeat || metrics.fillBuys > 1e-9;
+  const fillUsed = isRepeat || metrics.fillBuys > 0;
   const base = baseOfGroup(group);
   const primeCost = primeCostOf(group, ctx);
   // 補充が起きないなら、どの補充トッピングでも結果は同じなので持たない。
@@ -312,7 +311,7 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
               group,
               fill,
               i,
-              annualBaseSteady(group.base, fill, dailyGb),
+              annualBaseSteady(group.base, fill, dailyGb, avgMonthly),
               ctx,
             ),
           );
@@ -354,7 +353,7 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
           if (bar && Math.round(lowerBound) > Math.round(bar.annualCost)) {
             continue;
           }
-          profile ??= evenProfile(dailyGb, endDay);
+          profile ??= evenProfile(dailyGb, endDay, avgMonthly);
           const sim = simulate(profile, { scheduled, fill });
           groupBest = pickBetter(
             groupBest,
@@ -415,7 +414,7 @@ const literalEvaluationOf = (
 ): LiteralEvaluation | null => {
   const policy = literalPolicyOf(group, fill, ctx, profile.days);
   const sim = simulate(profile, policy);
-  if (sim.shortageGb > CAPACITY_EPSILON_GB) return null;
+  if (sim.shortageGb > 0) return null;
   return {
     ...makeEvaluation(group, fill, fillIndex, metricsOfSim(sim, 1), ctx),
     policy,

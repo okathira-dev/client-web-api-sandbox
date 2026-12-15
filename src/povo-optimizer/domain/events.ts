@@ -12,6 +12,7 @@ import {
 } from "../consts/model";
 import { diffDaysIso } from "../utils/date";
 import { annualOf, dailyOf } from "./conversions";
+import { add, compare, div, type Exact, mul, scaleOf, units } from "./exact";
 
 export type EventMode = "extra" | "total";
 
@@ -24,6 +25,8 @@ export type UsageEvent = {
   mode: EventMode;
   /** 期間合計（GB）。 */
   totalGb: number;
+  /** 日量・月量の入力値と入力時の日数。日数の変更後も元の期間合計を保つ。 */
+  source?: { value: number; days: number; period: number };
 };
 
 export type EventCoverage = {
@@ -68,6 +71,8 @@ export const coverageOf = (
 
 export type BuiltDaily = {
   daily: number[];
+  /** 日ごとの使用量の厳密な値（1 GB を scale 単位とする）。normal は普段の1日分。 */
+  exact: { scale: number; normal: Exact; daily: Exact[] };
   normalDailyGb: number;
   totalGb: number;
   /** 通常ペースの1年（365日）との差。 */
@@ -84,13 +89,31 @@ export const buildEventDaily = (
 ): BuiltDaily => {
   const normalDailyGb = dailyOf(avgMonthly);
   const daily = new Array<number>(horizonDays).fill(normalDailyGb);
+  const scale = scaleOf(events.map((e) => clampEventDays(e.days)));
+  const normal = div(units(avgMonthly, scale), DAYS_PER_MONTH);
+  const exact = {
+    scale,
+    normal,
+    daily: new Array<Exact>(horizonDays).fill(normal),
+  };
   const applied: BuiltDaily["applied"] = [];
   for (const event of events) {
     const coverage = coverageOf(event, horizonStart, horizonDays);
     applied.push({ event, coverage });
     if (coverage.fromIndex === null || coverage.toIndex === null) continue;
     const perDay = perDayOf(event);
+    const source = event.source;
+    const total = source
+      ? div(mul(units(source.value, scale), source.days), source.period)
+      : units(clampEventTotalGb(event.totalGb), scale);
+    const max = units(EVENT_MAX_TOTAL_GB, scale);
+    const amount = div(
+      compare(total, max) > 0 ? max : total,
+      clampEventDays(event.days),
+    );
     for (let i = coverage.fromIndex; i <= coverage.toIndex; i++) {
+      exact.daily[i] =
+        event.mode === "extra" ? add(exact.daily[i] as Exact, amount) : amount;
       daily[i] =
         event.mode === "extra" ? (daily[i] as number) + perDay : perDay;
     }
@@ -98,6 +121,7 @@ export const buildEventDaily = (
   const totalGb = daily.reduce((sum, v) => sum + v, 0);
   return {
     daily,
+    exact,
     normalDailyGb,
     totalGb,
     deltaGb: totalGb - annualOf(avgMonthly) * (horizonDays / 365),
