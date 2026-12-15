@@ -3,6 +3,7 @@ import { evenProfile, simulate } from "./simulate";
 import { createSteadyEvaluator } from "./strategies";
 import {
   capacitySlackOf,
+  findSwitchPoints,
   headroomOf,
   longestDeliveryDaysOf,
 } from "./tolerance";
@@ -58,6 +59,37 @@ describe("容量の余裕", () => {
       expect(slack.repeat).toBe(true);
       expect(slack.slackGb).toBeLessThan(0);
     }
+  });
+});
+
+describe("容量をちょうど使い切る場合", () => {
+  test("365日ものをちょうど1年で使い切るなら、余裕は 0（容量を超える扱いにしない）", () => {
+    // 6.57GB（365日間）を月0.54GBで使うと、年 6.57GB でちょうど使い切る。
+    // 以前は 0.54 ÷ 30 × 365 の誤差で余裕が負になり、「容量を超えるため買い直す」と説明していた。
+    const ctx = contextOf({
+      extraToppings: [custom("y657", 6.57, { kind: "days", days: 365 }, 100)],
+    });
+    const winner = createSteadyEvaluator(ctx)(0.54)[0];
+    expect(winner?.key).toBe("rep:y657");
+    expect(winner?.buysPerYear).toBe(1);
+    const slack = winner && capacitySlackOf(winner, 0.54, ctx.horizonStart);
+    expect(slack).toMatchObject({ kind: "annual", repeat: true, slackGb: 0 });
+  });
+
+  test("毎月のものをいちばん長い月でちょうど使い切るなら、余裕は 0", () => {
+    // 2.17GB（毎月）を月2.1GBで使うと、31日の月は 2.17GB でちょうど使い切る。
+    const ctx = contextOf({
+      extraToppings: [custom("m217", 2.17, { kind: "monthly" }, 1)],
+    });
+    const winner = createSteadyEvaluator(ctx)(2.1)[0];
+    expect(winner?.key).toBe("sub:m217");
+    expect(winner?.fillUsed).toBe(false);
+    const slack = winner && capacitySlackOf(winner, 2.1, ctx.horizonStart);
+    expect(slack).toMatchObject({
+      kind: "monthly",
+      longestDays: 31,
+      slackGb: 0,
+    });
   });
 });
 
@@ -137,4 +169,48 @@ describe("計算量", () => {
     const grid = buildWinnerGrid(createSteadyEvaluator(ctx));
     expect(grid.length).toBeGreaterThan(3000);
   }, 60_000);
+});
+
+describe("最適が切り替わる月平均", () => {
+  test.each([
+    // [プライム, 月平均, 下の端, 上の端]
+    [false, 2.78, 0.81, 3.28],
+    [false, 5, 3.29, 8.06],
+    [false, 20, 12.06, 43.97],
+    [true, 2.78, 0.72, 4.93],
+    [true, 20, 11.5, 29.58],
+  ] as const)(
+    "0.01GB 刻みで、今の買い方のままでいる端の値を返す（プライム%s、月平均%sGB）",
+    (primeRequired, avg, lowerGb, upperGb) => {
+      const evaluate = createSteadyEvaluator(contextOf({ primeRequired }));
+      const grid = buildWinnerGrid(evaluate);
+      const winner = evaluate(avg)[0];
+      if (!winner) throw new Error("評価がない");
+      const { upper, lower } = findSwitchPoints(evaluate, grid, avg, winner);
+      // 以前は境目の近似値を返し、四捨五入した表示（例：3.29）を入力すると別の買い方が最適になっていた。
+      expect(upper?.limitGb).toBe(upperGb);
+      expect(lower?.limitGb).toBe(lowerGb);
+      const familyAt = (hundredths: number) =>
+        evaluate(hundredths / 100)[0]?.familyKey;
+      const up = Math.round(upperGb * 100);
+      const low = Math.round(lowerGb * 100);
+      expect(familyAt(up)).toBe(winner.familyKey);
+      expect(familyAt(up + 1)).toBe(upper?.next.familyKey);
+      expect(familyAt(up + 1)).not.toBe(winner.familyKey);
+      expect(familyAt(low)).toBe(winner.familyKey);
+      expect(familyAt(low - 1)).toBe(lower?.next.familyKey);
+      expect(familyAt(low - 1)).not.toBe(winner.familyKey);
+    },
+  );
+
+  test("0.01GB 刻みに乗らない月平均でも、刻みの点だけを端にする", () => {
+    const evaluate = createSteadyEvaluator(contextOf());
+    const grid = buildWinnerGrid(evaluate);
+    const winner = evaluate(3.283)[0];
+    if (!winner) throw new Error("評価がない");
+    const { upper, lower } = findSwitchPoints(evaluate, grid, 3.283, winner);
+    // 3.29 は別の買い方なので、今の値が端になる。
+    expect(upper?.limitGb).toBe(3.283);
+    expect(lower?.limitGb).toBe(0.81);
+  });
 });

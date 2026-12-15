@@ -7,7 +7,17 @@
  */
 
 import { DAYS_PER_MONTH, DAYS_PER_YEAR } from "../consts/model";
-import { compare, div, mul, quotient, sub, units, valueOfExact } from "./exact";
+import {
+  add,
+  compare,
+  div,
+  type Exact,
+  mul,
+  quotient,
+  sub,
+  units,
+  valueOfExact,
+} from "./exact";
 import type { RollingTopping } from "./types";
 
 export type SteadyMetrics = {
@@ -17,6 +27,11 @@ export type SteadyMetrics = {
   fillBuys: number;
   boughtGb: number;
   wasteGb: number;
+  /**
+   * 順位を厳密に比べるための年間の購入回数と購入量（1/3000 GB 単位、使い放題を除く）。
+   * 定常値だけが持つ。365日の実額は回数が整数なので持たない。
+   */
+  exact?: { buys: Exact; boughtUnits: Exact };
 };
 
 const isUnlimited = (topping: { capacityGb: number }): boolean =>
@@ -32,32 +47,46 @@ export const coverageDaysOf = (
   return Math.min(topping.capacityGb / dailyGb, validity);
 };
 
+/** 1日あたりの使用量（1/3000 GB 単位）。月平均があれば、その十進表記から厳密に求める。 */
+const rateOf = (dailyGb: number, monthly?: number): Exact =>
+  monthly === undefined
+    ? units(Math.max(0, dailyGb), 3000)
+    : div(units(Math.max(0, monthly), 3000), DAYS_PER_MONTH);
+
 /**
  * 単独繰り返し：尽きるか期限切れになった時点で次を買う。
  * 年間購入回数 = 365 ÷ 1本が持つ日数 = max(年間使用量 ÷ 容量, 365 ÷ 有効日数)。
+ * 回数と金額は有理数で求めてから数値に直す（ちょうど 0.5 円になる年額を、浮動小数の誤差で切り捨てない）。
  */
 export const repeatSteady = (
   topping: RollingTopping,
   dailyGb: number,
+  monthly?: number,
 ): SteadyMetrics => {
-  const days = coverageDaysOf(topping, dailyGb);
-  const buys = DAYS_PER_YEAR / days;
-  if (isUnlimited(topping)) {
-    return {
-      cost: buys * topping.price,
-      buys,
-      fillBuys: buys,
-      boughtGb: 0,
-      wasteGb: 0,
-    };
-  }
-  const usedPerBuy = dailyGb * days;
+  const rate = rateOf(dailyGb, monthly);
+  const validity = topping.period.days;
+  const limit = mul(rate, validity);
+  const unlimited = isUnlimited(topping);
+  const capacity = unlimited ? limit : units(topping.capacityGb, 3000);
+  // 1本で使える量：容量と、有効期間に使う量の小さい方。
+  const used = compare(capacity, limit) < 0 ? capacity : limit;
+  const exactBuys =
+    compare(used, 0) > 0
+      ? div(mul(rate, DAYS_PER_YEAR), used)
+      : div(DAYS_PER_YEAR, validity);
+  const buys = valueOfExact(exactBuys);
   return {
-    cost: buys * topping.price,
+    cost: valueOfExact(mul(exactBuys, topping.price)),
     buys,
     fillBuys: buys,
-    boughtGb: buys * topping.capacityGb,
-    wasteGb: buys * Math.max(0, topping.capacityGb - usedPerBuy),
+    boughtGb: unlimited ? 0 : valueOfExact(mul(exactBuys, capacity)) / 3000,
+    wasteGb: unlimited
+      ? 0
+      : valueOfExact(mul(exactBuys, sub(capacity, used))) / 3000,
+    exact: {
+      buys: exactBuys,
+      boughtUnits: unlimited ? 0 : mul(exactBuys, capacity),
+    },
   };
 };
 
@@ -78,11 +107,9 @@ export const annualBaseSteady = (
   monthly?: number,
 ): SteadyMetrics => {
   // G と τ に共通の日量を掛け、時間の差が小さい場合も周期を厳密に決める。
-  const rate =
-    monthly === undefined
-      ? units(dailyGb, 3000)
-      : div(units(monthly, 3000), DAYS_PER_MONTH);
-  const gap = sub(mul(rate, DAYS_PER_YEAR), units(base.capacityGb, 3000));
+  const rate = rateOf(dailyGb, monthly);
+  const baseUnits = units(base.capacityGb, 3000);
+  const gap = sub(mul(rate, DAYS_PER_YEAR), baseUnits);
   if (compare(gap, 0) <= 0) {
     return {
       cost: base.price,
@@ -90,33 +117,42 @@ export const annualBaseSteady = (
       fillBuys: 0,
       boughtGb: base.capacityGb,
       wasteGb: -valueOfExact(gap) / 3000,
+      exact: { buys: 1, boughtUnits: baseUnits },
     };
   }
   const limit = mul(rate, fill.period.days);
   const capacity = isUnlimited(fill) ? limit : units(fill.capacityGb, 3000);
   const supply = compare(capacity, limit) < 0 ? capacity : limit;
   const surplus = sub(supply, gap);
-  let fillBuys: number;
+  let exactFillBuys: Exact;
   let baseWasteGb: number;
   if (compare(surplus, 0) <= 0) {
-    fillBuys = valueOfExact(div(gap, supply));
+    exactFillBuys = div(gap, supply);
     baseWasteGb = 0;
   } else {
     const q = quotient(gap, surplus);
     const k = compare(mul(q, surplus), gap) < 0 ? q + 1 : q;
-    fillBuys = k / (k + 1);
+    exactFillBuys = div(k, k + 1);
     baseWasteGb = valueOfExact(sub(mul(k, surplus), gap)) / 3000 / (k + 1);
   }
+  const fillBuys = valueOfExact(exactFillBuys);
   const unlimited = isUnlimited(fill);
   const fillWasteGb = unlimited
     ? 0
     : (fillBuys * valueOfExact(sub(capacity, supply))) / 3000;
   return {
-    cost: base.price + fillBuys * fill.price,
+    // 金額は有理数のまま足してから数値に直す（ちょうど 0.5 円の年額を誤差で切り捨てない）。
+    cost: valueOfExact(add(base.price, mul(exactFillBuys, fill.price))),
     buys: 1 + fillBuys,
     fillBuys,
     boughtGb: base.capacityGb + (unlimited ? 0 : fillBuys * fill.capacityGb),
     wasteGb: Math.max(0, baseWasteGb) + fillWasteGb,
+    exact: {
+      buys: add(1, exactFillBuys),
+      boughtUnits: unlimited
+        ? baseUnits
+        : add(baseUnits, mul(exactFillBuys, capacity)),
+    },
   };
 };
 

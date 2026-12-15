@@ -84,7 +84,7 @@ export const repeatSeries = (
     points: hundredths.map((h) => ({
       avg: h / 100,
       cost:
-        repeatSteady(topping, dailyOf(h / 100)).cost +
+        repeatSteady(topping, dailyOf(h / 100), h / 100).cost +
         (primeRequired ? PRIME_STANDALONE_ANNUAL_JPY : 0),
     })),
   }));

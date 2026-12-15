@@ -41,9 +41,8 @@ export const AVG_MONTHLY_MIN_GB = 0.1;
 export const AVG_MONTHLY_MAX_GB = 200;
 export const AVG_SLIDER_MAX_GB = 60;
 
-/** 最適が切り替わる月平均を探す刻み。見つけた区間は二分探索で詰める。 */
+/** 最適が切り替わる月平均を探す刻み。見つけた区間は、入力と同じ 0.01GB 刻みで詰める。 */
 export const SWITCH_SCAN_STEP_GB = 0.05;
-export const SWITCH_BISECT_ITERATIONS = 10;
 
 /** 突発利用イベントの日数の範囲と、クイック追加の日数。 */
 export const EVENT_MIN_DAYS = 1;

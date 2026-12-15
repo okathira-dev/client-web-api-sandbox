@@ -21,6 +21,7 @@ import {
   subscriptionDeliveriesWithin,
 } from "./calendar";
 import { dailyOf } from "./conversions";
+import { add, compare, div, mul, units } from "./exact";
 import {
   evenProfile,
   type ScheduledPurchase,
@@ -158,8 +159,23 @@ export const rankKeyOf = (evaluation: Evaluation): RankKey => ({
   order: evaluation.order,
 });
 
-export const compareEvaluations = (a: Evaluation, b: Evaluation): number =>
-  compareRankKeys(rankKeyOf(a), rankKeyOf(b));
+/**
+ * 定常値どうしは、回数と購入量を有理数のまま比べる（年平均の回数は整数にならず、
+ * 100万分の1回より小さい差も本当の差なので、誤差の幅でまとめない）。
+ * 365日の実額を含む比較は、回数が整数なので compareRankKeys と同じ。
+ */
+export const compareEvaluations = (a: Evaluation, b: Evaluation): number => {
+  if (!a.exactRank || !b.exactRank) {
+    return compareRankKeys(rankKeyOf(a), rankKeyOf(b));
+  }
+  const costDiff = Math.round(a.annualCost) - Math.round(b.annualCost);
+  if (costDiff !== 0) return costDiff;
+  const buysDiff = compare(a.exactRank.buys, b.exactRank.buys);
+  if (buysDiff !== 0) return buysDiff;
+  const boughtDiff = compare(b.exactRank.boughtUnits, a.exactRank.boughtUnits);
+  if (boughtDiff !== 0) return boughtDiff;
+  return a.order - b.order;
+};
 
 const primeCostOf = (group: StrategyGroup, ctx: PlanContext): number =>
   ctx.prime.required && group.kind !== "primeBundle"
@@ -242,20 +258,31 @@ const makeEvaluation = (
     wasteGbPerYear: metrics.wasteGb,
     unitPrice: isRepeat ? group.topping.price : (usedFill?.price ?? null),
     order: group.index * 1000 + fillIndex,
+    ...(metrics.exact ? { exactRank: metrics.exact } : {}),
   };
 };
 
 const pickBetter = (current: Evaluation | null, next: Evaluation) =>
   !current || compareEvaluations(next, current) < 0 ? next : current;
 
-/** シミュレーションの合計を、years 年（365日単位）あたりに直す。 */
-const metricsOfSim = (sim: SimResult, years: number): SteadyMetrics => ({
-  cost: sim.cost / years,
-  buys: sim.buys / years,
-  fillBuys: sim.fillBuys / years,
-  boughtGb: sim.boughtGb / years,
-  wasteGb: sim.wasteGb / years,
-});
+/**
+ * シミュレーションの合計を、365日あたりに直す。days は回した日数。
+ * 先に365を掛けてから割る（金額は整数なので、ちょうど 0.5 円になる年額を誤差で切り捨てない）。
+ */
+const metricsOfSim = (
+  sim: SimResult,
+  days: number = DAYS_PER_YEAR,
+): SteadyMetrics => {
+  const perYear = (total: number) =>
+    days === DAYS_PER_YEAR ? total : (total * DAYS_PER_YEAR) / days;
+  return {
+    cost: perYear(sim.cost),
+    buys: perYear(sim.buys),
+    fillBuys: perYear(sim.fillBuys),
+    boughtGb: perYear(sim.boughtGb),
+    wasteGb: perYear(sim.wasteGb),
+  };
+};
 
 /** 年1回のベースを [0, days) に並べる（365日ごと）。 */
 const annualScheduleWithin = (
@@ -296,7 +323,7 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
           group,
           null,
           0,
-          repeatSteady(group.topping, dailyGb),
+          repeatSteady(group.topping, dailyGb, avgMonthly),
           ctx,
         );
         results.push(evaluation);
@@ -355,9 +382,25 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
           }
           profile ??= evenProfile(dailyGb, endDay, avgMonthly);
           const sim = simulate(profile, { scheduled, fill });
+          // 回数は整数、購入量は容量×回数なので、365日あたりの値を有理数で持てる。
+          const boughtUnits = add(
+            isUnlimited(group.sub)
+              ? 0
+              : mul(deliveries.length, units(group.sub.capacityGb, 3000)),
+            isUnlimited(fill)
+              ? 0
+              : mul(sim.fillBuys, units(fill.capacityGb, 3000)),
+          );
+          const metrics: SteadyMetrics = {
+            ...metricsOfSim(sim, endDay),
+            exact: {
+              buys: div(mul(sim.buys, DAYS_PER_YEAR), endDay),
+              boughtUnits: div(mul(boughtUnits, DAYS_PER_YEAR), endDay),
+            },
+          };
           groupBest = pickBetter(
             groupBest,
-            makeEvaluation(group, fill, i, metricsOfSim(sim, years), ctx),
+            makeEvaluation(group, fill, i, metrics, ctx),
           );
           // 補充が起きなければ、どの補充トッピングでも結果は同じ。
           if (sim.fillBuys === 0) break;
@@ -416,7 +459,7 @@ const literalEvaluationOf = (
   const sim = simulate(profile, policy);
   if (sim.shortageGb > 0) return null;
   return {
-    ...makeEvaluation(group, fill, fillIndex, metricsOfSim(sim, 1), ctx),
+    ...makeEvaluation(group, fill, fillIndex, metricsOfSim(sim), ctx),
     policy,
     sim,
   };

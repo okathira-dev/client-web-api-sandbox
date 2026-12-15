@@ -224,3 +224,41 @@ describe("突発専用プラン", () => {
     }
   });
 });
+
+describe("定常値の順位は厳密な値で決める", () => {
+  test("ちょうど 0.5 円の年額どうしは同額として、買う回数の少ない方を上にする", () => {
+    // 月5.5GB：3GB（30日間）990円も、1GB（365日間）330円の繰り返しも、年 22,082.5 円。
+    // 以前は後者だけ 22082.499999999996 になり、1円安いものとして上に来ていた。
+    const evaluate = createSteadyEvaluator(
+      contextOf({
+        extraToppings: [custom("g1", 1, { kind: "days", days: 365 }, 330)],
+      }),
+    );
+    const results = evaluate(5.5);
+    const three = results.find((r) => r.key === "rep:3g30");
+    const one = results.find((r) => r.key === "rep:g1");
+    expect(three?.annualCost).toBe(22082.5);
+    expect(one?.annualCost).toBe(22082.5);
+    expect(results.findIndex((r) => r.key === "rep:3g30")).toBeLessThan(
+      results.findIndex((r) => r.key === "rep:g1"),
+    );
+  });
+
+  test("買う回数の差が100万分の1回より小さくても、少ない方を上にする", () => {
+    // 12GB（365日間）を月1.97GBで使う。繰り返しは年 1.99736111… 回、
+    // 「年1回＋同じものを買い足し」は年 1.99736148… 回で、円に丸めた金額は同じ。
+    // 以前は回数を同じとみなし、買う量の多い「年1回＋買い足し」を最適にしていた。
+    const evaluate = createSteadyEvaluator(
+      contextOf({
+        extraToppings: [custom("y12", 12, { kind: "days", days: 365 }, 1260)],
+      }),
+    );
+    const results = evaluate(1.97);
+    expect(results[0]?.key).toBe("rep:y12");
+    expect(results[1]?.key).toBe("base:y12+y12");
+    expect(Math.round(results[0]?.annualCost ?? 0)).toBe(
+      Math.round(results[1]?.annualCost ?? 0),
+    );
+    expect(evaluate(1.97, { winnerOnly: true })[0]?.key).toBe("rep:y12");
+  });
+});
