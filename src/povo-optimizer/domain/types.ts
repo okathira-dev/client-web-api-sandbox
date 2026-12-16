@@ -30,17 +30,11 @@ export type PrimeBundle = {
   /** 同梱されるデータトッピング（有効期間365日）の id。 */
   baseId: string;
   name: string;
-  /** 終了時期未定のキャンペーン価格。 */
-  campaignPrice: number;
-  /** 通常価格（データ料金＋プライム単独の年会費と同額）。 */
-  regularPrice: number;
+  price: number;
 };
-
-export type BundlePricing = "campaign" | "regular";
 
 export type PrimeSettings = {
   required: boolean;
-  bundlePricing: BundlePricing;
 };
 
 /** 計算に使う条件一式。 */

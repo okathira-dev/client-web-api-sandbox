@@ -142,7 +142,7 @@ export const CATALOG_TOPPINGS: readonly Topping[] = [
 
 /**
  * Amazonプライム（1年間）付きの年間トッピング。
- * キャンペーン価格はデータ料金＋3,500円、通常価格はデータ料金＋5,900円。
+ * 価格はデータ料金＋3,500円。
  * プライムを含むトッピングは購入日から365日経過するまで再購入できない。
  */
 export const PRIME_BUNDLES: readonly PrimeBundle[] = [
@@ -150,29 +150,25 @@ export const PRIME_BUNDLES: readonly PrimeBundle[] = [
     id: "60g365p",
     baseId: "60g365",
     name: "60GB（365日間）＋プライム",
-    campaignPrice: 16700,
-    regularPrice: 19100,
+    price: 16700,
   },
   {
     id: "120g365p",
     baseId: "120g365",
     name: "120GB（365日間）＋プライム",
-    campaignPrice: 25100,
-    regularPrice: 27500,
+    price: 25100,
   },
   {
     id: "360g365p",
     baseId: "360g365",
     name: "360GB（365日間）＋プライム",
-    campaignPrice: 29900,
-    regularPrice: 32300,
+    price: 29900,
   },
   {
     id: "1320g365p",
     baseId: "1320g365",
     name: "1.32TB（365日間）＋プライム",
-    campaignPrice: 42740,
-    regularPrice: 45140,
+    price: 42740,
   },
 ];
 

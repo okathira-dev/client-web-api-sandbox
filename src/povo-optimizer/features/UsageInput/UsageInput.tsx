@@ -9,12 +9,13 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import {
   useAvgMonthly,
   useCustomToppings,
   useHorizonStart,
+  usePrimeRequired,
   useSetAvgMonthly,
   useSetHorizonStart,
 } from "../../atoms/state";
@@ -72,6 +73,7 @@ const AvgMonthlyInput = () => {
             unit="GB/月"
             min={AVG_MONTHLY_MIN_GB}
             max={AVG_MONTHLY_MAX_GB}
+            maxDecimals={2}
             rangeText={AVG_RANGE_TEXT}
             fullWidth
           />
@@ -137,8 +139,38 @@ const HorizonStartInput = () => {
   );
 };
 
+/** 任意の設定をたたんでおく欄。 */
+const OptionalSection = ({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) => (
+  <Accordion
+    disableGutters
+    variant="outlined"
+    sx={{ borderRadius: 2.5, "&::before": { display: "none" } }}
+  >
+    <AccordionSummary
+      expandIcon={
+        <Box component="span" aria-hidden sx={{ fontSize: 13 }}>
+          ▼
+        </Box>
+      }
+    >
+      {/* Accordion が見出し（h3）で包むので、ここは span にする。 */}
+      <Typography component="span" sx={{ fontWeight: 700, fontSize: 14 }}>
+        {title}
+      </Typography>
+    </AccordionSummary>
+    <AccordionDetails>{children}</AccordionDetails>
+  </Accordion>
+);
+
 export const UsageInput = () => {
   const customCount = useCustomToppings().length;
+  const primeRequired = usePrimeRequired();
 
   return (
     <Section no="01" title="入力" sub="変えるとすぐ再計算します">
@@ -150,35 +182,22 @@ export const UsageInput = () => {
             gap: 3,
           }}
         >
-          <Box sx={{ display: "grid", gap: 3, alignContent: "start" }}>
-            <AvgMonthlyInput />
-            <HorizonStartInput />
-          </Box>
-          <PrimeSettings />
+          <AvgMonthlyInput />
+          <HorizonStartInput />
         </Box>
         <Divider sx={{ my: 2.5 }} />
-        <Accordion
-          disableGutters
-          variant="outlined"
-          sx={{ borderRadius: 2.5, "&::before": { display: "none" } }}
-        >
-          <AccordionSummary
-            expandIcon={
-              <Box component="span" aria-hidden sx={{ fontSize: 13 }}>
-                ▼
-              </Box>
-            }
+        <Box sx={{ display: "grid", gap: 1.5 }}>
+          <OptionalSection
+            title={`トッピングを追加する（期間限定など・任意）${customCount > 0 ? `：${customCount}件追加済み` : ""}`}
           >
-            {/* Accordion が見出し（h3）で包むので、ここは span にする。 */}
-            <Typography component="span" sx={{ fontWeight: 700, fontSize: 14 }}>
-              トッピングを追加する（期間限定など・任意）
-              {customCount > 0 ? `：${customCount}件追加済み` : ""}
-            </Typography>
-          </AccordionSummary>
-          <AccordionDetails>
             <CustomToppings />
-          </AccordionDetails>
-        </Accordion>
+          </OptionalSection>
+          <OptionalSection
+            title={`Amazonプライムも必要な場合（任意）${primeRequired ? "：必要として計算中" : ""}`}
+          >
+            <PrimeSettings />
+          </OptionalSection>
+        </Box>
       </Paper>
     </Section>
   );

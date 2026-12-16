@@ -14,11 +14,19 @@ type NumberFieldProps = {
   max: number;
   /** 整数だけを受け付ける。 */
   integer?: boolean;
+  /** 小数をこの桁数までに限る。 */
+  maxDecimals?: number;
   unit?: string;
-  /** 入力できる範囲の案内（例：「0.1〜200GB」）。エラーがないときに表示する。 */
+  /** 入力できる範囲の案内（例：「0.01〜200GB」）。エラーがないときに表示する。 */
   rangeText: string;
   size?: "small" | "medium";
   fullWidth?: boolean;
+};
+
+/** 小数が digits 桁より多いか（浮動小数の誤差は無視する）。 */
+const hasMoreDecimals = (value: number, digits: number): boolean => {
+  const scaled = value * 10 ** digits;
+  return Math.abs(scaled - Math.round(scaled)) > 1e-6;
 };
 
 const errorOf = (
@@ -26,6 +34,7 @@ const errorOf = (
   min: number,
   max: number,
   integer: boolean,
+  maxDecimals: number | undefined,
   rangeText: string,
 ): string | null => {
   if (parsed === null) return `数値を入力してください（${rangeText}）`;
@@ -34,6 +43,9 @@ const errorOf = (
   }
   if (integer && !Number.isInteger(parsed)) {
     return `整数で入力してください（${rangeText}）`;
+  }
+  if (maxDecimals !== undefined && hasMoreDecimals(parsed, maxDecimals)) {
+    return `小数${maxDecimals}桁までで入力してください（${rangeText}）`;
   }
   return null;
 };
@@ -51,6 +63,7 @@ export const NumberField = ({
   min,
   max,
   integer = false,
+  maxDecimals,
   unit,
   rangeText,
   size = "small",
@@ -93,7 +106,14 @@ export const NumberField = ({
         const next = event.target.value;
         setText(next);
         const parsed = parseNumberText(next);
-        const message = errorOf(parsed, min, max, integer, rangeText);
+        const message = errorOf(
+          parsed,
+          min,
+          max,
+          integer,
+          maxDecimals,
+          rangeText,
+        );
         setError(message);
         if (message === null && parsed !== null) {
           lastValue.current = parsed;

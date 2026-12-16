@@ -1,8 +1,9 @@
 /**
  * 入力と計算結果の状態。入力は保存しない（ページを閉じれば消える）。
  *
- * 計算結果は入力から派生する atom で持つ。条件（プライム・追加トッピング・開始日）だけに
- * 依存する重い計算（月平均ごとの最適一覧）は、月平均を動かしても作り直さない。
+ * 計算結果は入力から派生する atom で持つ。ブラウザーで計算するのは入力した月平均の1点（と、
+ * イベントがあるときの併用案）だけ。月平均ごとの最適の一覧は生成済みのもの（consts/winnerTable.ts）を
+ * 読み、標準トッピングだけ・プライム不要のときだけ使う。
  */
 
 import { atom, useAtomValue, useSetAtom } from "jotai";
@@ -20,6 +21,7 @@ import {
   CHART_SERIES_IDS,
   DEFAULT_AVG_MONTHLY_GB,
 } from "../consts/model";
+import { WINNER_TABLE } from "../consts/winnerTable";
 import {
   type ComboSearchResult,
   finishEventAnalysis,
@@ -35,6 +37,7 @@ import {
   chartHundredths,
   envelopeSeries,
   repeatSeries,
+  switchMarkersOf,
 } from "../domain/rangeTable";
 import {
   buildStrategyGroups,
@@ -46,14 +49,13 @@ import {
   findSwitchPoints,
   headroomOf,
 } from "../domain/tolerance";
-import type { BundlePricing, PlanContext, Topping } from "../domain/types";
-import { buildWinnerGrid } from "../domain/winnerGrid";
+import type { PlanContext, Topping } from "../domain/types";
+import { winnerTableFor, winnerTableIsCurrent } from "../domain/winnerTable";
 import { isValidIsoDate, todayIso } from "../utils/date";
 import { searchComboInWorker } from "../workers/client";
 
 const avgMonthlyAtom = atom(DEFAULT_AVG_MONTHLY_GB);
 const primeRequiredAtom = atom(false);
-const bundlePricingAtom = atom<BundlePricing>("campaign");
 const horizonStartAtom = atom(todayIso());
 const customToppingsAtom = atom<readonly Topping[]>([]);
 const eventsAtom = atom<readonly UsageEvent[]>([]);
@@ -136,9 +138,6 @@ export const useSetAvgMonthly = () => useSetAtom(setAvgMonthlyAtom);
 export const usePrimeRequired = () => useAtomValue(primeRequiredAtom);
 export const useSetPrimeRequired = () => useSetAtom(primeRequiredAtom);
 
-export const useBundlePricing = () => useAtomValue(bundlePricingAtom);
-export const useSetBundlePricing = () => useSetAtom(bundlePricingAtom);
-
 export const useHorizonStart = () => useAtomValue(horizonStartAtom);
 export const useSetHorizonStart = () => useSetAtom(setHorizonStartAtom);
 
@@ -156,28 +155,16 @@ export const useRemoveEvent = () => useSetAtom(removeEventAtom);
 const contextAtom = atom<PlanContext>((get) => ({
   toppings: [...CATALOG_TOPPINGS, ...get(customToppingsAtom)],
   bundles: PRIME_BUNDLES,
-  prime: {
-    required: get(primeRequiredAtom),
-    bundlePricing: get(bundlePricingAtom),
-  },
+  prime: { required: get(primeRequiredAtom) },
   horizonStart: get(horizonStartAtom),
 }));
 
 const evaluatorAtom = atom((get) => createSteadyEvaluator(get(contextAtom)));
 const groupsAtom = atom((get) => buildStrategyGroups(get(contextAtom)));
 
-/** プライムの要・不要だけを切り替えた評価器（結論のプライム比較用）。 */
+/** プライム不要として計算する評価器（プライムが必要なときの、結論のプライム比較用）。 */
 const dataOnlyEvaluatorAtom = atom((get) =>
-  createSteadyEvaluator({
-    ...get(contextAtom),
-    prime: { required: false, bundlePricing: get(bundlePricingAtom) },
-  }),
-);
-const withPrimeEvaluatorAtom = atom((get) =>
-  createSteadyEvaluator({
-    ...get(contextAtom),
-    prime: { required: true, bundlePricing: get(bundlePricingAtom) },
-  }),
+  createSteadyEvaluator({ ...get(contextAtom), prime: { required: false } }),
 );
 
 const steadyResultsAtom = atom((get) =>
@@ -186,9 +173,10 @@ const steadyResultsAtom = atom((get) =>
 const winnerAtom = atom((get) => get(steadyResultsAtom)[0] ?? null);
 
 const primeComparisonAtom = atom((get) => {
+  if (!get(primeRequiredAtom)) return null;
   const avg = get(avgMonthlyAtom);
   const dataOnly = get(dataOnlyEvaluatorAtom)(avg, { winnerOnly: true })[0];
-  const withPrime = get(withPrimeEvaluatorAtom)(avg, { winnerOnly: true })[0];
+  const withPrime = get(winnerAtom);
   if (!dataOnly || !withPrime) return null;
   return {
     dataOnly,
@@ -197,21 +185,60 @@ const primeComparisonAtom = atom((get) => {
   };
 });
 
-const winnerGridAtom = atom((get) => buildWinnerGrid(get(evaluatorAtom)));
-const rangeTableAtom = atom((get) => buildRangeTable(get(winnerGridAtom)));
+/** 生成済みの一覧が今のカタログで作られたものか（CI のテストでも確かめる）。 */
+const WINNER_TABLE_IS_CURRENT = winnerTableIsCurrent(
+  WINNER_TABLE,
+  CATALOG_TOPPINGS,
+  PRIME_BUNDLES,
+);
+
+/** 月平均ごとの一覧を使えない理由。使えるなら null。 */
+export type WinnerTableUnavailable = {
+  prime: boolean;
+  custom: boolean;
+  /** 開始日（配信日の並び）が一覧にない。 */
+  table: boolean;
+  /** 一覧が今のカタログ・範囲と合っていない（作り直しが必要）。 */
+  stale: boolean;
+};
+
+const winnerTableStateAtom = atom((get) => {
+  const prime = get(primeRequiredAtom);
+  const custom = get(customToppingsAtom).length > 0;
+  const table =
+    prime || custom || !WINNER_TABLE_IS_CURRENT
+      ? null
+      : winnerTableFor(WINNER_TABLE, get(horizonStartAtom));
+  const unavailable: WinnerTableUnavailable | null = table
+    ? null
+    : {
+        prime,
+        custom,
+        table: !prime && !custom && WINNER_TABLE_IS_CURRENT,
+        stale: !prime && !custom && !WINNER_TABLE_IS_CURRENT,
+      };
+  return { table, unavailable };
+});
+const winnerTableAtom = atom((get) => get(winnerTableStateAtom).table);
+const winnerTableUnavailableAtom = atom(
+  (get) => get(winnerTableStateAtom).unavailable,
+);
+
+const rangeTableAtom = atom((get) => {
+  const table = get(winnerTableAtom);
+  return table ? buildRangeTable(table, get(evaluatorAtom)) : null;
+});
 
 const toleranceAtom = atom((get) => {
   const winner = get(winnerAtom);
   if (!winner) return null;
   const avg = get(avgMonthlyAtom);
+  const table = get(winnerTableAtom);
   return {
     winner,
-    switchPoints: findSwitchPoints(
-      get(evaluatorAtom),
-      get(winnerGridAtom),
-      avg,
-      winner,
-    ),
+    switchPoints: table
+      ? findSwitchPoints(get(evaluatorAtom), table, avg, winner)
+      : null,
     headroom: headroomOf(winner, get(steadyResultsAtom)[1] ?? null),
     capacity: capacitySlackOf(winner, avg, get(horizonStartAtom)),
   };
@@ -226,9 +253,12 @@ const chartAtom = atom((get) => {
       CHART_SERIES_IDS.includes(t.id) ||
       (t.origin === "custom" && Number.isFinite(t.capacityGb)),
   );
+  const table = get(winnerTableAtom);
+  const evaluate = get(evaluatorAtom);
   return {
     series: repeatSeries(shown, hundredths, ctx.prime.required),
-    envelope: envelopeSeries(get(winnerGridAtom), hundredths),
+    envelope: table ? envelopeSeries(table, evaluate, hundredths) : null,
+    switches: table ? switchMarkersOf(table, evaluate, CHART_MAX_AVG_GB) : [],
   };
 });
 
@@ -307,6 +337,8 @@ export const useSteadyResults = () => useAtomValue(steadyResultsAtom);
 export const useWinner = () => useAtomValue(winnerAtom);
 export const usePrimeComparison = () => useAtomValue(primeComparisonAtom);
 export const useRangeTable = () => useAtomValue(rangeTableAtom);
+export const useWinnerTableUnavailable = () =>
+  useAtomValue(winnerTableUnavailableAtom);
 export const useTolerance = () => useAtomValue(toleranceAtom);
 export const useChartData = () => useAtomValue(chartAtom);
 export const useEventAnalysis = () => useAtomValue(eventAnalysisAtom);

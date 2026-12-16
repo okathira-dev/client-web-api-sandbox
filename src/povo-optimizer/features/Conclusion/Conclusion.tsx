@@ -5,7 +5,6 @@ import {
   useEventAnalysis,
   useHorizonStart,
   usePrimeComparison,
-  usePrimeRequired,
   useSteadyResults,
 } from "../../atoms/state";
 import { Section } from "../../components/Section";
@@ -42,7 +41,6 @@ export const Conclusion = () => {
   const avg = useAvgMonthly();
   const results = useSteadyResults();
   const comparison = usePrimeComparison();
-  const primeRequired = usePrimeRequired();
   const horizonStart = useHorizonStart();
   const { normalWinnerBaseline } = useEventAnalysis();
   const [winner, second] = results;
@@ -208,7 +206,6 @@ export const Conclusion = () => {
             comparison.withPrime.prime === "bundle"
               ? "プライムが必要かどうかで、データ側の最適な買い方も変わります。"
               : "プライム込みでも、データ側の買い方は変わりません。"}
-            {primeRequired ? "" : "（いまはプライム不要として計算しています）"}
           </Typography>
         ) : null}
       </Paper>

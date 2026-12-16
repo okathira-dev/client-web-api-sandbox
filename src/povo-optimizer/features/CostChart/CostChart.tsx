@@ -6,20 +6,27 @@ import {
   useChartData,
   usePrimeRequired,
   useSteadyResults,
+  useWinnerTableUnavailable,
 } from "../../atoms/state";
-import { CHART_MAX_AVG_GB, SWITCH_SCAN_STEP_GB } from "../../consts/model";
+import { WinnerTableNote } from "../../components/WinnerTableNote";
+import { CHART_MAX_AVG_GB, CHART_STEP_GB } from "../../consts/model";
 import type { ChartSeries } from "../../domain/rangeTable";
-import { formatF2, formatYen } from "../../utils/format";
+import { formatF2, formatStepGb, formatYen } from "../../utils/format";
 import { colorOfSeries, dashOfSeries } from "./consts";
+import { placeAxisLabels } from "./functions";
 
 const W = 720;
-const H = 340;
+/** 描画領域の上端と下端。下端より下に横軸の目盛り・最安が変わる値・軸の名前を置く。 */
+const PAD_TOP = 12;
+const PLOT_BOTTOM = 302;
 const PAD_LEFT = 62;
 const PAD_RIGHT = 12;
-const PAD_TOP = 12;
-const PAD_BOTTOM = 38;
 const X_TICKS = [0, 10, 20, 30, 40];
 const FONT_SIZE = 13;
+/** 等幅の数字1文字の幅（目安）と、最安が変わる値の段の高さ・文字の間隔。 */
+const DIGIT_WIDTH = FONT_SIZE * 0.62;
+const SWITCH_ROW_HEIGHT = 16;
+const SWITCH_LABEL_GAP = 4;
 /**
  * 狭い画面でもこの幅より縮めない（文字が小さくなりすぎないように）。
  * はみ出す分は横にスクロールする。
@@ -61,7 +68,8 @@ export const CostChart = () => {
   const avg = useAvgMonthly();
   const primeRequired = usePrimeRequired();
   const winner = useSteadyResults()[0];
-  const { series, envelope } = useChartData();
+  const { series, envelope, switches } = useChartData();
+  const unavailable = useWinnerTableUnavailable();
   const id = useId().replace(/[^\w-]/g, "");
   // 軸の上限を超える線は描画領域で切る（上端に張り付けると頭打ちに見えるため）。
   // url(#…) で参照するので、useId の値から記号を除いて使う。
@@ -78,8 +86,19 @@ export const CostChart = () => {
   ];
   const x = (v: number) =>
     PAD_LEFT + ((W - PAD_LEFT - PAD_RIGHT) * v) / CHART_MAX_AVG_GB;
-  const y = (v: number) =>
-    PAD_TOP + (H - PAD_TOP - PAD_BOTTOM) * (1 - v / yMax);
+  const y = (v: number) => PAD_TOP + (PLOT_BOTTOM - PAD_TOP) * (1 - v / yMax);
+  const switchTexts = switches.map((s) => formatStepGb(s.avg));
+  const placements = placeAxisLabels(
+    switches.map((s) => x(s.avg)),
+    switchTexts.map((text) => text.length * DIGIT_WIDTH),
+    PAD_LEFT,
+    W - PAD_RIGHT,
+    SWITCH_LABEL_GAP,
+  );
+  const switchRows = Math.max(0, ...placements.map((p) => p.row + 1));
+  const tickY = PLOT_BOTTOM + 22;
+  const switchY = (row: number) => tickY + SWITCH_ROW_HEIGHT * (row + 1);
+  const H = switchY(switchRows - 1) + 22;
   const inRange = avg <= CHART_MAX_AVG_GB;
   const markerX = x(Math.min(avg, CHART_MAX_AVG_GB));
 
@@ -146,7 +165,7 @@ export const CostChart = () => {
             <text
               key={v}
               x={x(v)}
-              y={H - 16}
+              y={tickY}
               textAnchor="middle"
               fontSize={FONT_SIZE}
               fill="currentColor"
@@ -170,7 +189,7 @@ export const CostChart = () => {
                 x={PAD_LEFT}
                 y={PAD_TOP}
                 width={W - PAD_LEFT - PAD_RIGHT}
-                height={H - PAD_TOP - PAD_BOTTOM}
+                height={PLOT_BOTTOM - PAD_TOP}
               />
             </clipPath>
           </defs>
@@ -186,24 +205,61 @@ export const CostChart = () => {
               />
             ))}
             {/* 最安の線はテーマの主色に合わせ、ライト／ダークの両方で読めるようにする。 */}
-            <Box
-              component="path"
-              d={pathOf(envelope, x, y)}
-              fill="none"
-              stroke="currentColor"
-              sx={{ color: "primary.main" }}
-              strokeWidth={4}
-              strokeOpacity={0.85}
-              strokeDasharray="1 6"
-              strokeLinecap="round"
-            />
+            {envelope ? (
+              <Box
+                component="path"
+                d={pathOf(envelope, x, y)}
+                fill="none"
+                stroke="currentColor"
+                sx={{ color: "primary.main" }}
+                strokeWidth={4}
+                strokeOpacity={0.85}
+                strokeDasharray="1 6"
+                strokeLinecap="round"
+              />
+            ) : null}
           </g>
+          {/* 最安の買い方が変わる点：最安の線から横軸へ縦の線を下ろし、軸の下に値を書く。 */}
+          <Box component="g" sx={{ color: "primary.main" }}>
+            {switches.map((s, i) => (
+              <g key={s.avg}>
+                <line
+                  x1={x(s.avg)}
+                  x2={x(s.avg)}
+                  y1={Math.max(y(s.cost), PAD_TOP)}
+                  y2={PLOT_BOTTOM + 6}
+                  stroke="currentColor"
+                  strokeWidth={1}
+                  strokeOpacity={0.7}
+                  strokeDasharray="2 3"
+                />
+                {s.cost <= yMax ? (
+                  <circle
+                    cx={x(s.avg)}
+                    cy={y(s.cost)}
+                    r={3}
+                    fill="currentColor"
+                  />
+                ) : null}
+                <text
+                  x={placements[i]?.start ?? x(s.avg)}
+                  y={switchY(placements[i]?.row ?? 0)}
+                  fontSize={FONT_SIZE}
+                  fill="currentColor"
+                  fontFamily="monospace"
+                  fontWeight={700}
+                >
+                  {switchTexts[i]}
+                </text>
+              </g>
+            ))}
+          </Box>
           {inRange ? (
             <line
               x1={markerX}
               x2={markerX}
               y1={PAD_TOP}
-              y2={H - PAD_BOTTOM}
+              y2={PLOT_BOTTOM}
               stroke="currentColor"
               strokeWidth={1.5}
               strokeDasharray="5 4"
@@ -251,31 +307,58 @@ export const CostChart = () => {
             {s.label}
           </Box>
         ))}
-        <Box
-          component="li"
-          sx={{ display: "inline-flex", alignItems: "center", gap: 0.75 }}
-        >
+        {envelope ? (
           <Box
-            component="span"
-            aria-hidden
-            sx={{
-              width: 28,
-              borderTop: 4,
-              borderTopStyle: "dotted",
-              borderColor: "primary.main",
-            }}
-          />
-          すべての買い方の中で最安（年1回＋買い足しなどを含む）
-        </Box>
+            component="li"
+            sx={{ display: "inline-flex", alignItems: "center", gap: 0.75 }}
+          >
+            <Box
+              component="span"
+              aria-hidden
+              sx={{
+                width: 28,
+                borderTop: 4,
+                borderTopStyle: "dotted",
+                borderColor: "primary.main",
+              }}
+            />
+            すべての買い方の中で最安（年1回＋買い足しなどを含む）
+          </Box>
+        ) : null}
+        {switches.length > 0 ? (
+          <Box
+            component="li"
+            sx={{ display: "inline-flex", alignItems: "center", gap: 0.75 }}
+          >
+            <Box
+              component="span"
+              aria-hidden
+              sx={{
+                width: 28,
+                textAlign: "center",
+                fontFamily: "monospace",
+                fontWeight: 700,
+                color: "primary.main",
+              }}
+            >
+              0.00
+            </Box>
+            最安の買い方が変わる月平均（GB/月）
+          </Box>
+        ) : null}
       </Box>
       <Typography
         id={captionId}
         component="figcaption"
         sx={{ fontSize: 14, color: "text.secondary", mt: 1 }}
       >
-        各線は、そのトッピングだけを買い直し続けたときの年平均です。点線はすべての買い方の中の最安で、
-        02の結論と同じ計算です。線は{SWITCH_SCAN_STEP_GB}
-        GB刻みで計算した点を直線で結んでいます。縦の破線が今の入力
+        各線は、そのトッピングだけを買い直し続けたときの年平均で、
+        {CHART_STEP_GB}
+        GB刻みで計算した点を直線で結んでいます。
+        {envelope
+          ? `点線はすべての買い方の中の最安で、02の結論と同じ計算です。横軸の下の値（${switchTexts.join("・")} GB/月）は、その月平均から最安の買い方が変わる点で、下の表の行の境目です（グラフは40GBまで）。`
+          : ""}
+        縦の破線が今の入力
         {inRange
           ? `（${formatF2(avg)} GB/月）で、丸印がそこでの最安（年平均 ${winner ? formatYen(winner.annualCost) : "—"} 円）です。`
           : "です（グラフの範囲外）。"}
@@ -284,6 +367,14 @@ export const CostChart = () => {
           : ""}
         数値は下の表でも確かめられます。
       </Typography>
+      {unavailable ? (
+        <Box sx={{ mt: 1 }}>
+          <WinnerTableNote
+            unavailable={unavailable}
+            what="すべての買い方の中で最安の線と、最安が変わる値"
+          />
+        </Box>
+      ) : null}
     </Paper>
   );
 };
