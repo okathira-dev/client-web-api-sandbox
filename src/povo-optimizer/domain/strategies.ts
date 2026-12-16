@@ -86,12 +86,11 @@ type WithoutIndex<T> = T extends unknown ? Omit<T, "index"> : never;
 export const bundleBaseOf = (
   bundle: PrimeBundle,
   base: RollingTopping,
-  pricing: PlanContext["prime"]["bundlePricing"],
 ): RollingTopping => ({
   ...base,
   id: bundle.id,
   name: bundle.name,
-  price: pricing === "campaign" ? bundle.campaignPrice : bundle.regularPrice,
+  price: bundle.price,
 });
 
 export const buildStrategyGroups = (ctx: PlanContext): StrategyGroup[] => {
@@ -121,7 +120,7 @@ export const buildStrategyGroups = (ctx: PlanContext): StrategyGroup[] => {
         kind: "primeBundle",
         groupKey: `bundle:${bundle.id}`,
         bundle,
-        base: bundleBaseOf(bundle, base, ctx.prime.bundlePricing),
+        base: bundleBaseOf(bundle, base),
         fills: rolling,
       });
     }
@@ -321,6 +320,25 @@ const annualScheduleWithin = (
 export type SteadyOptions = {
   /** 最適の1件だけが要るとき、明らかに高いサブスク系の計算を省く。 */
   winnerOnly?: boolean;
+  /**
+   * この買い方（Evaluation の key）だけを評価する。補充トッピングを含む key なら、その補充だけで計算する。
+   * 補充が起きなければ、結果の key は補充を含まない形になる。
+   */
+  key?: string;
+};
+
+/** Evaluation の key を、買い方の系統と補充トッピングの id に分ける。 */
+const splitKey = (key: string): { groupKey: string; fillId: string | null } => {
+  const at = key.indexOf("+");
+  return at < 0
+    ? { groupKey: key, fillId: null }
+    : { groupKey: key.slice(0, at), fillId: key.slice(at + 1) };
+};
+
+/** Evaluation の key から familyKey を求める（makeEvaluation と同じ規則）。 */
+export const familyKeyOfKey = (key: string): string => {
+  const { groupKey, fillId } = splitKey(key);
+  return fillId === null ? groupKey : `${groupKey}+fill`;
 };
 
 /**
@@ -338,8 +356,14 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
     const dailyGb = dailyOf(avgMonthly);
     const results: Evaluation[] = [];
     let best: Evaluation | null = null;
+    const target = options.key === undefined ? null : splitKey(options.key);
+    const skipsGroup = (group: StrategyGroup) =>
+      target !== null && group.groupKey !== target.groupKey;
+    const skipsFill = (fill: RollingTopping) =>
+      target?.fillId != null && fill.id !== target.fillId;
 
     for (const group of groups) {
+      if (skipsGroup(group)) continue;
       if (group.kind === "repeat") {
         const evaluation = makeEvaluation(
           group,
@@ -354,6 +378,7 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
         let groupBest: Evaluation | null = null;
         for (let i = 0; i < group.fills.length; i++) {
           const fill = group.fills[i] as RollingTopping;
+          if (skipsFill(fill)) continue;
           groupBest = pickBetter(
             groupBest,
             makeEvaluation(
@@ -379,7 +404,7 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
       const years = endDay / DAYS_PER_YEAR;
       let profile: UsageProfile | null = null;
       for (const group of groups) {
-        if (group.kind !== "subscription") continue;
+        if (group.kind !== "subscription" || skipsGroup(group)) continue;
         const scheduled = deliveries.map((d) =>
           scheduledOf(group.sub, d.day, d.expiryDay),
         );
@@ -397,6 +422,7 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
         let groupBest: Evaluation | null = null;
         for (let i = 0; i < group.fills.length; i++) {
           const fill = group.fills[i] as RollingTopping;
+          if (skipsFill(fill)) continue;
           // 代金の合計の下限（整数）を、実際の評価額と同じ式で年あたりに直す。割り算・足し算・
           // 丸めは大小を保つので、下限の丸めは実際の評価額の丸めを超えない。
           const lowerBound =

@@ -1,18 +1,29 @@
-import { AVG_MONTHLY_MAX_GB, CHART_MAX_AVG_GB } from "../consts/model";
+import {
+  AVG_MONTHLY_MAX_GB,
+  AVG_MONTHLY_MIN_GB,
+  CHART_MAX_AVG_GB,
+} from "../consts/model";
+import { WINNER_TABLE } from "../consts/winnerTable";
 import { contextOf } from "./__fixtures__/context";
 import { analyzeEvents } from "./eventAnalysis";
 import { buildEventDaily, type UsageEvent } from "./events";
-import { buildRangeTable, chartHundredths, envelopeSeries } from "./rangeTable";
+import {
+  buildRangeTable,
+  chartHundredths,
+  envelopeSeries,
+  switchMarkersOf,
+} from "./rangeTable";
 import { evenProfile, simulate } from "./simulate";
 import { spikeGroupsOf, spikeOptionsOf } from "./spikeCombo";
 import {
   compareEvaluations,
   createSteadyEvaluator,
   evaluateLiteral,
+  familyKeyOfKey,
 } from "./strategies";
 import { findSwitchPoints } from "./tolerance";
 import type { Topping } from "./types";
-import { buildWinnerGrid } from "./winnerGrid";
+import { winnerTableFor } from "./winnerTable";
 
 const custom = (
   id: string,
@@ -47,17 +58,6 @@ describe("プライム", () => {
     }
   });
 
-  test("通常価格ではプライム付きトッピングの割引がなくなる", () => {
-    const evaluate = createSteadyEvaluator(
-      contextOf({ primeRequired: true, bundlePricing: "regular" }),
-    );
-    const results = evaluate(2.78);
-    expect(results[0]?.key).toBe("rep:3g30");
-    expect(Math.round(results[0]?.annualCost ?? 0)).toBe(17945);
-    const bundle = results.find((e) => e.groupKey === "bundle:60g365p");
-    expect(Math.round(bundle?.annualCost ?? 0)).toBe(19100);
-  });
-
   test("プライム不要なら同梱トッピングは候補に入らない", () => {
     const results = createSteadyEvaluator(contextOf())(2.78);
     expect(results.some((e) => e.kind === "primeBundle")).toBe(false);
@@ -83,40 +83,76 @@ describe("順位の一意性とセクション間の一致", () => {
     },
   );
 
+  test("結論・一覧・レンジ表・グラフ・切り替わりの目安が同じ評価を使う", () => {
+    const evaluate = createSteadyEvaluator(contextOf());
+    const table = winnerTableFor(WINNER_TABLE, contextOf().horizonStart);
+    if (!table) throw new Error("一覧がない");
+    const rows = buildRangeTable(table, evaluate);
+    // レンジ表の行は一覧の区間を系統ごとにまとめたもので、隙間なく入力の範囲を覆う。
+    expect(rows[0]?.fromGb).toBe(AVG_MONTHLY_MIN_GB);
+    expect(rows[rows.length - 1]?.toGb).toBe(AVG_MONTHLY_MAX_GB);
+    rows.forEach((row, i) => {
+      if (i > 0)
+        expect(row.fromGb).toBeCloseTo((rows[i - 1]?.toGb ?? 0) + 0.01);
+      const from = evaluate(row.fromGb, { winnerOnly: true })[0];
+      const to = evaluate(row.toGb, { winnerOnly: true })[0];
+      expect([row.fromGb, from?.familyKey, from?.annualCost]).toEqual([
+        row.fromGb,
+        row.familyKey,
+        row.costFrom,
+      ]);
+      expect([row.toGb, to?.familyKey, to?.annualCost]).toEqual([
+        row.toGb,
+        row.familyKey,
+        row.costTo,
+      ]);
+    });
+    // グラフの最安の線は、各点で結論と同じ最安の金額を通る。
+    const envelope = envelopeSeries(
+      table,
+      evaluate,
+      chartHundredths(CHART_MAX_AVG_GB),
+    );
+    for (const point of envelope.points) {
+      expect([point.avg, point.cost]).toEqual([
+        point.avg,
+        evaluate(point.avg, { winnerOnly: true })[0]?.annualCost,
+      ]);
+    }
+    // 最安が変わる点は、レンジ表の行の始まり（グラフの範囲内）。
+    expect(
+      switchMarkersOf(table, evaluate, CHART_MAX_AVG_GB).map((m) => m.avg),
+    ).toEqual(
+      rows
+        .slice(1)
+        .map((row) => row.fromGb)
+        .filter((gb) => gb <= CHART_MAX_AVG_GB),
+    );
+    const winner = evaluate(2.78)[0];
+    if (!winner) throw new Error("no winner");
+    const { upper } = findSwitchPoints(evaluate, table, 2.78, winner);
+    expect(upper).not.toBeNull();
+    if (upper) {
+      expect(evaluate(upper.limitGb)[0]?.familyKey).toBe(winner.familyKey);
+      expect(evaluate(upper.limitGb + 0.01)[0]?.familyKey).not.toBe(
+        winner.familyKey,
+      );
+    }
+  });
+
   test.each([false, true])(
-    "結論・一覧・レンジ表・グラフ・切り替わりの目安が同じ評価を使う（プライム=%s）",
+    "買い方を1つだけ評価しても、全体を評価したときと同じ結果になる（プライム=%s）",
     (primeRequired) => {
-      const evaluate = createSteadyEvaluator(contextOf({ primeRequired }));
-      const grid = buildWinnerGrid(evaluate);
-      const rows = buildRangeTable(grid);
-      for (const point of grid.filter((p) => p.hundredths % 50 === 0)) {
-        const full = evaluate(point.avg)[0];
-        expect(full?.key).toBe(point.winner.key);
-        expect(full?.annualCost).toBe(point.winner.annualCost);
-      }
-      // レンジ表とグラフは0.05GB刻みの全点をそのまま使う。
-      for (const point of grid) {
-        const row = rows.find(
-          (r) => r.fromGb <= point.avg + 1e-9 && point.avg <= r.toGb + 1e-9,
-        );
-        expect(row?.familyKey).toBe(point.winner.familyKey);
-      }
-      expect(rows[rows.length - 1]?.toGb).toBe(AVG_MONTHLY_MAX_GB);
-      const envelope = envelopeSeries(grid, chartHundredths(CHART_MAX_AVG_GB));
-      const chartPoints = grid.filter((p) => p.avg <= CHART_MAX_AVG_GB);
-      expect(envelope.points).toHaveLength(chartPoints.length);
-      envelope.points.forEach((p, i) => {
-        expect(p.cost).toBe(chartPoints[i]?.winner.annualCost);
+      const ctx = contextOf({
+        primeRequired,
+        extraToppings: [custom("m", 2, { kind: "monthly" }, 700)],
       });
-      const winner = evaluate(2.78)[0];
-      if (!winner) throw new Error("no winner");
-      const { upper } = findSwitchPoints(evaluate, grid, 2.78, winner);
-      expect(upper).not.toBeNull();
-      if (upper) {
-        expect(evaluate(upper.limitGb)[0]?.familyKey).toBe(winner.familyKey);
-        expect(evaluate(upper.limitGb + 0.01)[0]?.familyKey).not.toBe(
-          winner.familyKey,
-        );
+      const evaluate = createSteadyEvaluator(ctx);
+      for (const avg of [0.3, 0.62, 2.78, 9.5, 35, 120]) {
+        for (const evaluation of evaluate(avg)) {
+          expect(familyKeyOfKey(evaluation.key)).toBe(evaluation.familyKey);
+          expect(evaluate(avg, { key: evaluation.key })).toEqual([evaluation]);
+        }
       }
     },
   );

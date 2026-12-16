@@ -16,6 +16,19 @@ export const formatF1 = (value: number): string =>
 export const formatF2 = (value: number): string =>
   twoDecimals.format(Math.round(value * 100) / 100);
 
+const fixedTwoDecimals = new Intl.NumberFormat("ja-JP", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/** 0.01GB刻みの値。小数があれば2桁にそろえる（0.8 → 0.80、200 → 200）。 */
+export const formatStepGb = (value: number): string => {
+  const rounded = Math.round(value * 100) / 100;
+  return Number.isInteger(rounded)
+    ? twoDecimals.format(rounded)
+    : fixedTwoDecimals.format(rounded);
+};
+
 /** 符号つきの差（+1,234 / −1,234）。表示上ゼロになる差は ±0 とする。 */
 export const formatSigned = (
   value: number,

@@ -1,13 +1,29 @@
 /**
- * 月平均ごとの最適レンジ表とグラフの系列。いずれも結論と同じ定常値の評価器（の一覧）を使う。
+ * 月平均ごとの最適レンジ表とグラフの系列。
+ * どの月平均でどの買い方が最安かは、生成済みの一覧（winnerTable）から読む。
+ * 金額は、その買い方だけを結論と同じ定常値の評価器で計算する（一覧そのものは作らない）。
  */
 
 import { PRIME_STANDALONE_ANNUAL_JPY } from "../consts/catalog";
-import { AVG_MONTHLY_MIN_GB, SWITCH_SCAN_STEP_GB } from "../consts/model";
+import { CHART_STEP_GB } from "../consts/model";
 import { dailyOf } from "./conversions";
 import { repeatSteady } from "./steady";
-import type { RollingTopping } from "./types";
-import type { GridPoint } from "./winnerGrid";
+import type { SteadyEvaluator } from "./strategies";
+import type { Evaluation, RollingTopping } from "./types";
+import type { WinnerSegment, WinnerTable } from "./winnerTable";
+
+/** 一覧の区間の買い方を、月平均 hundredths/100 で評価する。 */
+const evaluateKeyAt = (
+  evaluate: SteadyEvaluator,
+  key: string,
+  hundredths: number,
+): Evaluation => {
+  const evaluation = evaluate(hundredths / 100, { key })[0];
+  if (!evaluation) {
+    throw new Error(`${key} を月平均 ${hundredths / 100}GB で評価できない`);
+  }
+  return evaluation;
+};
 
 export type RangeRow = {
   fromGb: number;
@@ -20,34 +36,43 @@ export type RangeRow = {
   costTo: number;
 };
 
-/** 最適の一覧（0.05GB 刻みの全点）を、買い方の系統が同じ範囲にまとめる。 */
-export const buildRangeTable = (grid: readonly GridPoint[]): RangeRow[] => {
+/** 一覧の区間を、買い方の系統が同じ範囲にまとめる。最後の行は一覧より上の確かめた範囲まで延ばす。 */
+export const buildRangeTable = (
+  table: WinnerTable,
+  evaluate: SteadyEvaluator,
+): RangeRow[] => {
   const rows: RangeRow[] = [];
-  for (const point of grid) {
-    const { winner } = point;
+  const { segments } = table;
+  segments.forEach((segment, i) => {
+    const to =
+      i === segments.length - 1
+        ? Math.round(table.sameUpToGb * 100)
+        : segment.to;
+    const first = evaluateKeyAt(evaluate, segment.key, segment.from);
     const fillName =
-      winner.kind !== "repeat" && winner.fillUsed && winner.fill
-        ? winner.fill.name
+      first.kind !== "repeat" && first.fillUsed && first.fill
+        ? first.fill.name
         : null;
+    const costTo = evaluateKeyAt(evaluate, segment.key, to).annualCost;
     const last = rows[rows.length - 1];
-    if (last && last.familyKey === winner.familyKey) {
-      last.toGb = point.avg;
-      last.costTo = winner.annualCost;
+    if (last && last.familyKey === segment.familyKey) {
+      last.toGb = to / 100;
+      last.costTo = costTo;
       if (fillName && !last.fillNames.includes(fillName)) {
         last.fillNames.push(fillName);
       }
     } else {
       rows.push({
-        fromGb: point.avg,
-        toGb: point.avg,
-        familyKey: winner.familyKey,
-        familyLabel: winner.familyLabel,
+        fromGb: segment.from / 100,
+        toGb: to / 100,
+        familyKey: segment.familyKey,
+        familyLabel: first.familyLabel,
         fillNames: fillName ? [fillName] : [],
-        costFrom: winner.annualCost,
-        costTo: winner.annualCost,
+        costFrom: first.annualCost,
+        costTo,
       });
     }
-  }
+  });
   return rows;
 };
 
@@ -58,17 +83,11 @@ export type ChartSeries = {
   points: ChartPoint[];
 };
 
-/** グラフの横軸（月平均）の点。最適の一覧と同じ 0.05GB 刻み（0.01GB 単位の整数で持つ）。 */
+/** グラフの横軸（月平均）の点。0.01GB と、そこから CHART_STEP_GB 刻み（0.01GB 単位の整数で持つ）。 */
 export const chartHundredths = (maxGb: number): number[] => {
-  const step = Math.round(SWITCH_SCAN_STEP_GB * 100);
-  const points: number[] = [];
-  for (
-    let h = Math.round(AVG_MONTHLY_MIN_GB * 100);
-    h <= Math.round(maxGb * 100);
-    h += step
-  ) {
-    points.push(h);
-  }
+  const step = Math.round(CHART_STEP_GB * 100);
+  const points = [1];
+  for (let h = step; h <= Math.round(maxGb * 100); h += step) points.push(h);
   return points;
 };
 
@@ -89,16 +108,75 @@ export const repeatSeries = (
     })),
   }));
 
-/** 全戦略の最安（結論と同じ評価）。 */
+/** hundredths を含む区間。segments は月平均の小さい順で隙間がない。 */
+const segmentAt = (
+  segments: readonly WinnerSegment[],
+  hundredths: number,
+): WinnerSegment | null => {
+  let low = 0;
+  let high = segments.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const segment = segments[mid] as WinnerSegment;
+    if (hundredths < segment.from) high = mid - 1;
+    else if (hundredths > segment.to) low = mid + 1;
+    else return segment;
+  }
+  return null;
+};
+
+/**
+ * 全戦略の最安（結論と同じ評価）。グラフの刻みの点に加え、最安の買い方が変わる前後の点も通る
+ * （刻みより狭い範囲でだけ最安になる買い方も線に出す）。
+ */
 export const envelopeSeries = (
-  grid: readonly GridPoint[],
+  table: WinnerTable,
+  evaluate: SteadyEvaluator,
   hundredths: readonly number[],
 ): ChartSeries => {
-  const byHundredths = new Map(grid.map((p) => [p.hundredths, p]));
+  const max = hundredths[hundredths.length - 1] ?? 0;
+  const all = new Set(hundredths);
+  for (const segment of table.segments) {
+    if (segment.from <= max) all.add(segment.from);
+    if (segment.to <= max) all.add(segment.to);
+  }
   const points: ChartPoint[] = [];
-  for (const h of hundredths) {
-    const point = byHundredths.get(h);
-    if (point) points.push({ avg: point.avg, cost: point.winner.annualCost });
+  for (const h of [...all].sort((a, b) => a - b)) {
+    const segment = segmentAt(table.segments, h);
+    if (!segment) continue;
+    points.push({
+      avg: h / 100,
+      cost: evaluateKeyAt(evaluate, segment.key, h).annualCost,
+    });
   }
   return { id: "best", label: "全戦略の最安", points };
+};
+
+export type SwitchMarker = {
+  /** この月平均から、最安の買い方の系統が変わる。 */
+  avg: number;
+  cost: number;
+  familyLabel: string;
+};
+
+/** 最安の買い方の系統が変わる点（maxGb 以下）。 */
+export const switchMarkersOf = (
+  table: WinnerTable,
+  evaluate: SteadyEvaluator,
+  maxGb: number,
+): SwitchMarker[] => {
+  const markers: SwitchMarker[] = [];
+  const { segments } = table;
+  for (let i = 1; i < segments.length; i++) {
+    const segment = segments[i] as WinnerSegment;
+    if (segment.from > Math.round(maxGb * 100)) break;
+    if (segment.familyKey === segments[i - 1]?.familyKey) continue;
+    const evaluation = evaluateKeyAt(evaluate, segment.key, segment.from);
+    markers.push({
+      avg: segment.from / 100,
+      cost: evaluation.annualCost,
+      familyLabel: evaluation.familyLabel,
+    });
+  }
+  return markers;
 };

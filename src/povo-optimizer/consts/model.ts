@@ -37,12 +37,16 @@ export const CUSTOM_PRICE_MAX_JPY = 10_000_000;
 export const CAPACITY_EPSILON_GB = 1e-9;
 
 export const DEFAULT_AVG_MONTHLY_GB = 2.78;
-export const AVG_MONTHLY_MIN_GB = 0.1;
+export const AVG_MONTHLY_MIN_GB = 0.01;
 export const AVG_MONTHLY_MAX_GB = 200;
 export const AVG_SLIDER_MAX_GB = 60;
 
-/** 最適が切り替わる月平均を探す刻み。見つけた区間は、入力と同じ 0.01GB 刻みで詰める。 */
-export const SWITCH_SCAN_STEP_GB = 0.05;
+/**
+ * 月平均ごとの最適の一覧（標準トッピングだけ・プライム不要）の範囲。刻みは入力と同じ 0.01GB。
+ * これより上は、生成時に入力の上限まで最後の買い方の系統が変わらないことを確かめる。
+ */
+export const WINNER_TABLE_STEP_GB = 0.01;
+export const WINNER_TABLE_MAX_GB = 50;
 
 /** 突発利用イベントの日数の範囲と、クイック追加の日数。 */
 export const EVENT_MIN_DAYS = 1;
@@ -87,3 +91,6 @@ export const CHART_SERIES_IDS: readonly string[] = [
   "120g365",
   "360g365",
 ];
+
+/** グラフの線を描く点の刻み。最安の線は、これに加えて最安が変わる点でも描く。 */
+export const CHART_STEP_GB = 0.05;

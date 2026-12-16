@@ -13,7 +13,7 @@ import { div, mul, sub, units, valueOfExact } from "./exact";
 import type { SteadyEvaluator } from "./strategies";
 import { isUnlimited } from "./strategies";
 import type { Evaluation } from "./types";
-import type { GridPoint } from "./winnerGrid";
+import type { WinnerTable } from "./winnerTable";
 
 export type SwitchPoint = {
   /** この月平均（0.01GB 刻み）までは今の買い方の系統のまま。 */
@@ -22,61 +22,51 @@ export type SwitchPoint = {
 };
 
 /**
- * 0.05GB 刻みの一覧を今の月平均から上（下）へたどり、買い方の系統（familyKey）が
- * 変わる最初の点を探す。見つけた刻みの間は、入力と同じ 0.01GB 刻みの点を評価器で調べ、
- * 今の系統のままでいる最後の点を返す（表示する値ちょうどを入力しても、同じ系統が最適になる）。
- * 入力範囲の端まで変わらなければ null。
+ * 生成済みの一覧（0.01GB 刻み）を今の月平均から上（下）へたどり、買い方の系統（familyKey）が
+ * 変わる最初の点を探す。返すのは今の系統のままでいる最後の点（表示する値ちょうどを入力しても、
+ * 同じ系統が最適になる）。入力範囲の端まで変わらなければ null。
+ * 一覧より上は、生成時に入力の上限まで最後の買い方が続くことを確かめてある。
  */
 const scanSwitch = (
   evaluate: SteadyEvaluator,
-  grid: readonly GridPoint[],
+  table: WinnerTable,
   avg: number,
   familyKey: string,
   direction: 1 | -1,
 ): SwitchPoint | null => {
-  const ordered = direction === 1 ? grid : [...grid].reverse();
-  let same = avg;
-  for (const point of ordered) {
-    if (direction === 1 ? point.avg <= avg : point.avg >= avg) continue;
-    if (point.winner.familyKey === familyKey) {
-      same = point.avg;
+  // 月平均を 0.01GB 単位で表した値。刻みに乗らない入力にも対応する。
+  const at = avg * 100;
+  const ordered =
+    direction === 1 ? table.segments : [...table.segments].reverse();
+  let limitGb = avg;
+  for (const segment of ordered) {
+    // 今の月平均の反対側（と今の点）にある区間は見ない。
+    if (direction === 1 ? segment.to <= at + 1e-9 : segment.from >= at - 1e-9) {
       continue;
     }
-    // same と point の間にある 0.01GB 刻みの点（0.01GB 単位の整数）。両端は含めない。
+    if (segment.familyKey === familyKey) {
+      limitGb = (direction === 1 ? segment.to : segment.from) / 100;
+      continue;
+    }
+    // 系統が変わる区間のうち、今の月平均にいちばん近い点。
     const first =
       direction === 1
-        ? Math.floor(same * 100 + 1e-9) + 1
-        : Math.ceil(same * 100 - 1e-9) - 1;
-    let count = (point.hundredths - first) * direction;
-    let limitGb = same;
-    let next = point.winner;
-    // 今の系統が続く点の数を二分探索で求める（間で系統が変わるのは1回として扱う）。
-    let kept = 0;
-    while (kept < count) {
-      const mid = kept + Math.floor((count - kept) / 2);
-      const midAvg = (first + mid * direction) / 100;
-      const midWinner = evaluate(midAvg, { winnerOnly: true })[0];
-      if (midWinner && midWinner.familyKey !== familyKey) {
-        count = mid;
-        next = midWinner;
-      } else {
-        kept = mid + 1;
-        limitGb = midAvg;
-      }
-    }
-    return { limitGb, next };
+        ? Math.max(segment.from, Math.floor(at + 1e-9) + 1)
+        : Math.min(segment.to, Math.ceil(at - 1e-9) - 1);
+    const next = evaluate(first / 100, { winnerOnly: true })[0];
+    return next ? { limitGb, next } : null;
   }
   return null;
 };
 
 export const findSwitchPoints = (
   evaluate: SteadyEvaluator,
-  grid: readonly GridPoint[],
+  table: WinnerTable,
   avg: number,
   winner: Evaluation,
 ): { upper: SwitchPoint | null; lower: SwitchPoint | null } => ({
-  upper: scanSwitch(evaluate, grid, avg, winner.familyKey, 1),
-  lower: scanSwitch(evaluate, grid, avg, winner.familyKey, -1),
+  upper: scanSwitch(evaluate, table, avg, winner.familyKey, 1),
+  lower: scanSwitch(evaluate, table, avg, winner.familyKey, -1),
 });
 
 export type Headroom =

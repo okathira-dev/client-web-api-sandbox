@@ -1,3 +1,4 @@
+import { WINNER_TABLE } from "../consts/winnerTable";
 import { contextOf } from "./__fixtures__/context";
 import { evenProfile, simulate } from "./simulate";
 import { createSteadyEvaluator } from "./strategies";
@@ -8,7 +9,7 @@ import {
   longestDeliveryDaysOf,
 } from "./tolerance";
 import type { RollingTopping, Topping } from "./types";
-import { buildWinnerGrid } from "./winnerGrid";
+import { winnerTableFor } from "./winnerTable";
 
 const custom = (
   id: string,
@@ -158,57 +159,64 @@ describe("計算量", () => {
     expect(sim.buys).toBeGreaterThan(24_000);
     expect(sim.purchases.length).toBeLessThanOrEqual(3);
   });
-
-  test("小容量・低価格の追加トッピングがあっても、最適の一覧を作れる", () => {
-    const ctx = contextOf({
-      extraToppings: [
-        custom("a", 0.1, { kind: "days", days: 365 }, 1),
-        custom("m", 10, { kind: "monthly" }, 1),
-      ],
-    });
-    const grid = buildWinnerGrid(createSteadyEvaluator(ctx));
-    expect(grid.length).toBeGreaterThan(3000);
-  }, 60_000);
 });
+
+const tableOf = (horizonStart: string) => {
+  const table = winnerTableFor(WINNER_TABLE, horizonStart);
+  if (!table) throw new Error(`${horizonStart} の一覧がない`);
+  return table;
+};
 
 describe("最適が切り替わる月平均", () => {
   test.each([
-    // [プライム, 月平均, 下の端, 上の端]
-    [false, 2.78, 0.81, 3.28],
-    [false, 5, 3.29, 8.06],
-    [false, 20, 12.06, 43.97],
-    [true, 2.78, 0.72, 4.93],
-    [true, 20, 11.5, 29.58],
+    // [開始日, 月平均, 下の端, 上の端（null は入力の上限まで変わらない）]
+    ["2026-12-01", 2.78, 0.81, 3.28],
+    ["2026-12-01", 5, 3.29, 8.06],
+    ["2026-12-01", 20, 12.06, 43.97],
+    ["2026-12-01", 0.47, 0.47, 0.48],
+    ["2026-12-01", 120, 43.98, null],
+    // 4月30日に始めると、0.47GB では 1GB（180日間）が安く、0.5GB（毎月）＋買い足しは 0.48GB だけ最安になる。
+    ["2026-04-30", 0.48, 0.48, 0.48],
   ] as const)(
-    "0.01GB 刻みで、今の買い方のままでいる端の値を返す（プライム%s、月平均%sGB）",
-    (primeRequired, avg, lowerGb, upperGb) => {
-      const evaluate = createSteadyEvaluator(contextOf({ primeRequired }));
-      const grid = buildWinnerGrid(evaluate);
+    "0.01GB 刻みで、今の買い方のままでいる端の値を返す（%s開始、月平均%sGB）",
+    (horizonStart, avg, lowerGb, upperGb) => {
+      const evaluate = createSteadyEvaluator(contextOf({ horizonStart }));
       const winner = evaluate(avg)[0];
       if (!winner) throw new Error("評価がない");
-      const { upper, lower } = findSwitchPoints(evaluate, grid, avg, winner);
+      const { upper, lower } = findSwitchPoints(
+        evaluate,
+        tableOf(horizonStart),
+        avg,
+        winner,
+      );
       // 以前は境目の近似値を返し、四捨五入した表示（例：3.29）を入力すると別の買い方が最適になっていた。
-      expect(upper?.limitGb).toBe(upperGb);
+      expect(upper?.limitGb ?? null).toBe(upperGb);
       expect(lower?.limitGb).toBe(lowerGb);
       const familyAt = (hundredths: number) =>
         evaluate(hundredths / 100)[0]?.familyKey;
-      const up = Math.round(upperGb * 100);
       const low = Math.round(lowerGb * 100);
-      expect(familyAt(up)).toBe(winner.familyKey);
-      expect(familyAt(up + 1)).toBe(upper?.next.familyKey);
-      expect(familyAt(up + 1)).not.toBe(winner.familyKey);
       expect(familyAt(low)).toBe(winner.familyKey);
       expect(familyAt(low - 1)).toBe(lower?.next.familyKey);
       expect(familyAt(low - 1)).not.toBe(winner.familyKey);
+      if (upperGb !== null) {
+        const up = Math.round(upperGb * 100);
+        expect(familyAt(up)).toBe(winner.familyKey);
+        expect(familyAt(up + 1)).toBe(upper?.next.familyKey);
+        expect(familyAt(up + 1)).not.toBe(winner.familyKey);
+      }
     },
   );
 
   test("0.01GB 刻みに乗らない月平均でも、刻みの点だけを端にする", () => {
     const evaluate = createSteadyEvaluator(contextOf());
-    const grid = buildWinnerGrid(evaluate);
     const winner = evaluate(3.283)[0];
     if (!winner) throw new Error("評価がない");
-    const { upper, lower } = findSwitchPoints(evaluate, grid, 3.283, winner);
+    const { upper, lower } = findSwitchPoints(
+      evaluate,
+      tableOf(contextOf().horizonStart),
+      3.283,
+      winner,
+    );
     // 3.29 は別の買い方なので、今の値が端になる。
     expect(upper?.limitGb).toBe(3.283);
     expect(lower?.limitGb).toBe(0.81);

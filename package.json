@@ -27,6 +27,8 @@
     "test:ci": "jest --coverage --watchAll=false",
     "inspector:samples": "node src/encoder-capability-inspector/scripts/generateSyntheticSamples.ts",
     "inspector:samples:check": "node src/encoder-capability-inspector/scripts/generateSyntheticSamples.ts --check",
+    "povo:table": "node src/povo-optimizer/scripts/generateWinnerTable.ts",
+    "povo:table:check": "node src/povo-optimizer/scripts/generateWinnerTable.ts --check",
     "prepare": "husky"
   },
   "dependencies": {

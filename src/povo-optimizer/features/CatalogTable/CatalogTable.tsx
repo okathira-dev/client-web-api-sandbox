@@ -83,17 +83,7 @@ export const CatalogTable = () => {
                 </TableCell>
                 <TableCell>購入から365日間（次に買えるのは365日後）</TableCell>
                 <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
-                  {formatYen(bundle.campaignPrice)} 円
-                  <Typography
-                    component="span"
-                    sx={{
-                      display: "block",
-                      fontSize: 13,
-                      color: "text.secondary",
-                    }}
-                  >
-                    通常価格 {formatYen(bundle.regularPrice)} 円
-                  </Typography>
+                  {formatYen(bundle.price)} 円
                 </TableCell>
                 <TableCell align="right">—</TableCell>
               </TableRow>
@@ -106,9 +96,8 @@ export const CatalogTable = () => {
         sx={{ mt: 1, fontSize: 14, color: "text.secondary", pl: 2.5 }}
       >
         <li>
-          プライム付きトッピングのキャンペーン価格はデータ料金＋3,500円、通常価格はデータ料金＋
-          {formatYen(PRIME_STANDALONE_ANNUAL_JPY)}
-          円（プライム単独の年会費と同額）です。
+          プライム付きトッピングの価格は、データ料金＋3,500円です（プライム単独の年会費は
+          {formatYen(PRIME_STANDALONE_ANNUAL_JPY)}円）。
         </li>
         {EXCLUDED_TOPPING_NOTES.map((note) => (
           <li key={note}>{note}</li>

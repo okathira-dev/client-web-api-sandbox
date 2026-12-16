@@ -1,11 +1,21 @@
 import { Box, Paper, Typography } from "@mui/material";
 import type { ReactNode } from "react";
 
-import { useAvgMonthly, useTolerance } from "../../atoms/state";
+import {
+  useAvgMonthly,
+  useTolerance,
+  useWinnerTableUnavailable,
+} from "../../atoms/state";
 import { Section } from "../../components/Section";
+import { WinnerTableNote } from "../../components/WinnerTableNote";
 import { AVG_MONTHLY_MAX_GB, AVG_MONTHLY_MIN_GB } from "../../consts/model";
-import type { CapacitySlack } from "../../domain/tolerance";
-import { formatF1, formatF2, formatYen } from "../../utils/format";
+import type { CapacitySlack, SwitchPoint } from "../../domain/tolerance";
+import {
+  formatF1,
+  formatF2,
+  formatStepGb,
+  formatYen,
+} from "../../utils/format";
 
 const Tile = ({
   title,
@@ -79,12 +89,50 @@ const capacityText = (
   }
 };
 
+const SwitchTile = ({
+  avg,
+  upper,
+  lower,
+}: {
+  avg: number;
+  upper: SwitchPoint | null;
+  lower: SwitchPoint | null;
+}) => (
+  <Tile
+    title="この買い方がいちばん安いままの月平均"
+    value={`${formatStepGb(lower?.limitGb ?? AVG_MONTHLY_MIN_GB)}〜${upper ? formatStepGb(upper.limitGb) : AVG_MONTHLY_MAX_GB}`}
+    unit={upper ? "GB/月" : "GB/月（入力の上限）"}
+  >
+    {upper ? (
+      <Box component="p" sx={{ m: 0 }}>
+        月平均が <b>{formatF2(upper.limitGb)} GB</b> を超えると「
+        {upper.next.label}」のほうが安くなります。今の {formatF2(avg)} GB
+        からあと <b>{formatF2(upper.limitGb - avg)} GB/月</b> の余裕があります。
+      </Box>
+    ) : (
+      <Box component="p" sx={{ m: 0 }}>
+        入力の上限（月平均 {AVG_MONTHLY_MAX_GB}{" "}
+        GB）まで、同じ買い方がいちばん安いままです。
+      </Box>
+    )}
+    {lower ? (
+      <Box component="p" sx={{ mt: 0.75, mb: 0 }}>
+        下は <b>{formatF2(lower.limitGb)} GB</b> を下回ると「{lower.next.label}
+        」のほうが安くなります。
+      </Box>
+    ) : null}
+    <Box component="p" sx={{ mt: 0.75, mb: 0 }}>
+      買い方の型（年1回や毎月に買うものと、買い足しをするかどうか）が変わる点です。買い足すトッピングの種類は、この範囲の中でも変わることがあります。
+    </Box>
+  </Tile>
+);
+
 export const SwitchPoints = () => {
   const avg = useAvgMonthly();
   const tolerance = useTolerance();
+  const unavailable = useWinnerTableUnavailable();
   if (!tolerance) return null;
   const { winner, switchPoints, headroom, capacity } = tolerance;
-  const { upper, lower } = switchPoints;
   const cap = capacityText(capacity);
 
   return (
@@ -100,34 +148,17 @@ export const SwitchPoints = () => {
           gap: 1.5,
         }}
       >
-        <Tile
-          title="この買い方がいちばん安いままの月平均"
-          value={`${formatF2(lower?.limitGb ?? AVG_MONTHLY_MIN_GB)}〜${upper ? formatF2(upper.limitGb) : AVG_MONTHLY_MAX_GB}`}
-          unit={upper ? "GB/月" : "GB/月（入力の上限）"}
-        >
-          {upper ? (
-            <Box component="p" sx={{ m: 0 }}>
-              月平均が <b>{formatF2(upper.limitGb)} GB</b> を超えると「
-              {upper.next.label}」のほうが安くなります。今の {formatF2(avg)} GB
-              からあと <b>{formatF2(upper.limitGb - avg)} GB/月</b>{" "}
-              の余裕があります。
-            </Box>
-          ) : (
-            <Box component="p" sx={{ m: 0 }}>
-              入力の上限（月平均 {AVG_MONTHLY_MAX_GB}{" "}
-              GB）まで、同じ買い方がいちばん安いままです。
-            </Box>
-          )}
-          {lower ? (
-            <Box component="p" sx={{ mt: 0.75, mb: 0 }}>
-              下は <b>{formatF2(lower.limitGb)} GB</b> を下回ると「
-              {lower.next.label}」のほうが安くなります。
-            </Box>
-          ) : null}
-          <Box component="p" sx={{ mt: 0.75, mb: 0 }}>
-            買い方の型（年1回や毎月に買うものと、買い足しをするかどうか）が変わる点です。買い足すトッピングの種類は、この範囲の中でも変わることがあります。
-          </Box>
-        </Tile>
+        {switchPoints ? (
+          <SwitchTile
+            avg={avg}
+            upper={switchPoints.upper}
+            lower={switchPoints.lower}
+          />
+        ) : unavailable ? (
+          <Tile title="この買い方がいちばん安いままの月平均" value="—">
+            <WinnerTableNote unavailable={unavailable} what="この目安" />
+          </Tile>
+        ) : null}
         <Tile
           title="予定外に買い足せる回数"
           value={
