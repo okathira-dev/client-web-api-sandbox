@@ -53,6 +53,7 @@ export default defineConfig({
           "index.html",
         ),
         "edge-mobile-upload": resolve(root, "edge-mobile-upload", "index.html"),
+        "povo-optimizer": resolve(root, "povo-optimizer", "index.html"),
       },
     },
   },
