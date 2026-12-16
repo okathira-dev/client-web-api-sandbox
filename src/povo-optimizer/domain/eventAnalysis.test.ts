@@ -668,3 +668,32 @@ const bruteForceCombo = (
   const last = shown[EVENT_RANKING_LIMIT - 1];
   return best && last && compareRankKeys(best, last) >= 0 ? null : best;
 };
+
+test("年初のイベントが終わってから手持ちが尽きる場合も、補充の要る最安案を残す", () => {
+  const ctx = contextOf({
+    primeRequired: true,
+    extraToppings: [custom("small", 1.25, days(365), 120)],
+  });
+  // 1320GBを年初に2本置くと補充が起きない。使い放題を先に買う経路は残る。
+  const result = analyze(
+    200,
+    [
+      extra("2026-12-01", 3, 0.5),
+      extra("2026-12-06", 4, 15),
+      extra("2026-12-13", 1, 12),
+      extra("2026-12-15", 1, 60),
+      extra("2026-12-18", 3, 0.5),
+      extra("2026-12-24", 2, 2),
+      extra("2026-12-28", 4, 45),
+      extra("2027-01-04", 1, 8),
+    ],
+    ctx,
+  );
+  expect(result.combo).toMatchObject({
+    cost: 86030,
+    buys: 7,
+    boughtGb: 2640,
+    base: { key: "rep:unl24" },
+  });
+  expect(result.nodesUsed).toBeLessThan(10000);
+});

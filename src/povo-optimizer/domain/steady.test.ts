@@ -152,3 +152,59 @@ test("月39.45GBで補充の余りがちょうど不足量に達した年は買�
   // 年479.975GB、不足359.975GB、1回ごとに0.025GB繰り越す。
   expect(metrics.fillBuys).toBe(14399 / 14400);
 });
+
+describe("定常値と、周期ちょうどのシミュレーション", () => {
+  /** 年平均の補充回数が N 年でちょうど整数になる最小の N（周期）。見つからなければ null。 */
+  const periodOf = (fillBuys: number, limit: number): number | null => {
+    for (let years = 1; years <= limit; years++) {
+      const total = fillBuys * years;
+      if (Math.abs(total - Math.round(total)) < 1e-9) return years;
+    }
+    return null;
+  };
+
+  test.each([
+    4.95, 5.2, 8, 9.85, 10.2, 12, 19.71, 29.59, 31, 43.98, 108.5, 111.85,
+  ])(
+    "年1回＋補充は、残量ゼロから周期の年数だけ回した合計と端数なしで一致する（月平均%sGB）",
+    (avg) => {
+      const u = dailyOf(avg);
+      let checked = 0;
+      for (const base of rolling) {
+        if (base.period.days !== 365 || !Number.isFinite(base.capacityGb)) {
+          continue;
+        }
+        for (const fill of rolling) {
+          const steady = annualBaseSteady(base, fill, u, avg);
+          const years = periodOf(steady.fillBuys, 120);
+          if (years === null) continue;
+          const sim = simulate(evenProfile(u, years * 365, avg), {
+            scheduled: Array.from({ length: years }, (_, y) =>
+              scheduledOf(base, y * 365, y * 365 + 365),
+            ),
+            fill,
+          });
+          const fills = Math.round(steady.fillBuys * years);
+          expect(sim.fillBuys).toBe(fills);
+          expect(sim.cost).toBe(years * base.price + fills * fill.price);
+          expect(steady.cost * years).toBeCloseTo(sim.cost, 6);
+          expect(steady.boughtGb * years).toBeCloseTo(sim.boughtGb, 6);
+          expect(steady.wasteGb * years).toBeCloseTo(sim.wasteGb, 6);
+          checked += 1;
+        }
+      }
+      expect(checked).toBeGreaterThan(0);
+    },
+  );
+
+  test("ちょうど 0.5 円になる年額を、誤差で切り捨てない", () => {
+    // 3GB（30日間）990円を月6.3GBで使うと、年 25,294.5 円。以前は 25294.499999999996 で、円に丸めると1円少なかった。
+    expect(repeatSteady(toppingOf("3g30"), dailyOf(6.3), 6.3).cost).toBe(
+      25294.5,
+    );
+    // 1GB（180日間）1,260円を月0.35GBで使うと、年 5,365.5 円。
+    expect(repeatSteady(toppingOf("1g180"), dailyOf(0.35), 0.35).cost).toBe(
+      5365.5,
+    );
+  });
+});

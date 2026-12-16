@@ -531,20 +531,41 @@ const stateSignature = (
   return key;
 };
 
+// 最後のイベント後に需要の半分以上が残る場合も、年末までを手持ちと追加購入で
+// 分担できるか調べる。需要を二分する日を照合点に加える（探索の期間は増やさない）。
+const coverageStarts = (
+  groups: readonly SpikeGroup[],
+  profile: UsageProfile,
+) => {
+  const starts = groups.map((group) => group.from);
+  const demand = demandOf(profile);
+  let day = starts[starts.length - 1] as number;
+  const total = demand[profile.days] as Exact;
+  if (compare(mul(2, demand[day] as Exact), total) >= 0) return starts;
+  let end = profile.days;
+  while (day < end) {
+    const mid = (day + end) >> 1;
+    if (compare(mul(2, demand[mid] as Exact), total) < 0) day = mid + 1;
+    else end = mid;
+  }
+  if (day < profile.days) starts.push(day);
+  return starts;
+};
+
 /**
- * 購入列だけで（補充なしで）年末まで賄える、最初の期間の番号（g 以上）。期間 k の始めより前の使用量は
- * 別の手持ちで賄ったとして、k の始めから年末まで不足しなければ「k から賄える」。k より後からも賄える
+ * 購入列だけで（補充なしで）年末まで賄える、最初の照合点の番号（g 以上）。照合点 k より前の使用量は
+ * 別の手持ちで賄ったとして、k から年末まで不足しなければ「k から賄える」。k より後からも賄える
  * （賄う使用量が減るだけ）ので、二分探索で最小の k を求める。どこからも賄えなければ Infinity。
  */
 const coverIndexOf = (
   injections: readonly ScheduledPurchase[],
   g: number,
-  groups: readonly SpikeGroup[],
+  starts: number[],
   profile: UsageProfile,
 ) => {
   if (injections.length === 0) return Number.POSITIVE_INFINITY;
-  // 最後の期間の開始と全購入の失効より後に需要があれば、どの期間からも年末までは賄えない。
-  let last = (groups[groups.length - 1] as SpikeGroup).from;
+  // 最後の照合点と全購入の失効より後に需要があれば、どの照合点からも年末までは賄えない。
+  let last = starts[starts.length - 1] as number;
   for (const purchase of injections) last = Math.max(last, purchase.expiryDay);
   if (last < profile.days) {
     const demand = demandOf(profile);
@@ -554,7 +575,7 @@ const coverIndexOf = (
   const coversFrom = (k: number) => {
     const state = initialSimState();
     // ここまでは別の手持ちで賄う仮定。購入列は失効分も含めて再開時に渡す。
-    state.t = (groups[k] as SpikeGroup).from;
+    state.t = starts[k] as number;
     advanceSim(
       state,
       profile,
@@ -563,7 +584,7 @@ const coverIndexOf = (
     );
     return state.result.shortageGb === 0;
   };
-  let hi = groups.length - 1;
+  let hi = starts.length - 1;
   if (!coversFrom(hi)) return Number.POSITIVE_INFINITY;
   let lo = g;
   while (lo < hi) {
@@ -580,6 +601,7 @@ const carryGroupsOf = (
   options: readonly SpikeOption[][],
   profile: UsageProfile,
 ) => {
+  const starts = coverageStarts(groups, profile);
   const expiries = new Set<number>();
   return groups.map((group, g) => {
     const list = options[g] ?? [];
@@ -604,7 +626,7 @@ const carryGroupsOf = (
     return {
       from: group.from,
       choices,
-      covers: choices.map((ps) => coverIndexOf(ps, g, groups, profile)),
+      covers: choices.map((ps) => coverIndexOf(ps, g, starts, profile)),
     };
   });
 };
@@ -750,7 +772,10 @@ const canImprove = (
   const peak = Math.max(...profile.segments.map((s) => s.rate));
   const amount = (t: RollingTopping) =>
     Math.min(t.capacityGb, peak * t.period.days);
-  const finite = (gb: number) => (Number.isFinite(gb) ? gb : 0);
+  // 購入量は 0.01GB 単位の整数で数える（シミュレーションの購入量と同じ値になり、同量かどうかを
+  // 足し算の誤差なしで比べられる）。0.01GB 単位でない容量があれば判定しない。
+  const finite = (gb: number) =>
+    Number.isFinite(gb) ? Math.round(gb * 100) : 0;
   const items = [...products]
     .map((t) => ({
       price: t.price,
@@ -759,8 +784,12 @@ const canImprove = (
     }))
     .sort((a, b) => b.supply / b.price - a.supply / a.price);
   if (items.length > 64 || items.some((x) => x.price < 1)) return true;
+  for (const { capacityGb } of [...products, ...scheduled])
+    if (Number.isFinite(capacityGb) && finite(capacityGb) / 100 !== capacityGb)
+      return true;
   const total = usageUntil(profile.days);
-  // 日の境界や使い切りの判定で生じる誤差を、必要量の少ない側に見込む。
+  // 使用量と1本が使える量は浮動小数で見積もる。その誤差（合計の 1e-12 倍に満たない）より
+  // 十分大きい幅だけ、必要量を少なく見込む。
   let need = total - 0.0001 - total * 1e-6;
   let cost = base.primeCost,
     buys = 0,
@@ -793,7 +822,12 @@ const canImprove = (
     if (left <= 0)
       return (
         compareRankKeys(
-          { cost: paid, buys: count, boughtGb: gb, order: base.order + 0.5 },
+          {
+            cost: paid,
+            buys: count,
+            boughtGb: gb / 100,
+            order: base.order + 0.5,
+          },
           incumbent,
         ) < 0
       );
@@ -864,6 +898,7 @@ const prepareSchedule = (
     fixed,
     fixedCosts,
     initial,
+    coverageEnds: [...coverageStarts(groups, profile).slice(1), profile.days],
     usageUntil: cumulativeUsageOf(profile),
     variants,
   };
@@ -915,6 +950,7 @@ export const spikeComboFor = (
     fixedCosts,
     initial,
     usageUntil,
+    coverageEnds,
     variants,
   } = scheduleFor(base, profile, groups, options);
   const order = base.order + 0.5;
@@ -1050,8 +1086,8 @@ export const spikeComboFor = (
     // 元の買い方に予定購入がなく、まだ補充を買っていないとき：手持ちだけで年末まで一度も空に
     // ならないなら、この先に何を置いても補充は起きない（置いたバケットは手持ちの減りを遅らせるだけ）。
     // 補充のない組み合わせは下で除くので、この先は調べない。
-    // 年末まではもたなくても、手持ちだけで期間 reach の始めまでもつなら、「reach の始めから年末までを
-    // それだけで賄える購入列」をこの先のどこに置いても、やはり補充は起きない（手持ちが reach の始めまで、
+    // 年末まではもたなくても、手持ちだけで照合点 reach までもつなら、「reach から年末までを
+    // それだけで賄える購入列」をこの先のどこに置いても、やはり補充は起きない（手持ちが reach まで、
     // その購入列がその後を賄う割り当てがあり、期限の早い順に使う消費は割り当てがあれば不足しない）。
     // そういう購入列を除いた下限表で調べるために、reach を求める。
     let reach = -1;
@@ -1060,12 +1096,12 @@ export const spikeComboFor = (
       if (state.lots.length > 0) {
         const probe = cloneSimState(state);
         const none = { scheduled: [], fill: null };
-        while (reach < groups.length) {
-          advanceSim(probe, profile, none, ends[reach] as number);
+        while (reach < coverageEnds.length) {
+          advanceSim(probe, profile, none, coverageEnds[reach] as number);
           if (probe.result.shortageGb !== 0) break;
           reach++;
         }
-        if (reach >= groups.length) return false;
+        if (reach >= coverageEnds.length) return false;
       }
     }
     const visits = search.nodesUsed - startCount;

@@ -12,6 +12,7 @@
 
 import { PRIME_STANDALONE_ANNUAL_JPY } from "../consts/catalog";
 import {
+  DAYS_PER_MONTH,
   DAYS_PER_YEAR,
   SUBSCRIPTION_DELIVERIES_PER_YEAR,
   SUBSCRIPTION_STEADY_YEARS,
@@ -22,6 +23,16 @@ import {
 } from "./calendar";
 import { dailyOf } from "./conversions";
 import {
+  add,
+  compare,
+  div,
+  type Exact,
+  mul,
+  quotient,
+  sub,
+  units,
+} from "./exact";
+import {
   evenProfile,
   type ScheduledPurchase,
   type SimPolicy,
@@ -30,12 +41,7 @@ import {
   simulate,
   type UsageProfile,
 } from "./simulate";
-import {
-  annualBaseSteady,
-  fillBuysLowerBound,
-  repeatSteady,
-  type SteadyMetrics,
-} from "./steady";
+import { annualBaseSteady, repeatSteady, type SteadyMetrics } from "./steady";
 import type {
   Evaluation,
   MonthlyTopping,
@@ -158,8 +164,23 @@ export const rankKeyOf = (evaluation: Evaluation): RankKey => ({
   order: evaluation.order,
 });
 
-export const compareEvaluations = (a: Evaluation, b: Evaluation): number =>
-  compareRankKeys(rankKeyOf(a), rankKeyOf(b));
+/**
+ * 定常値どうしは、回数と購入量を有理数のまま比べる（年平均の回数は整数にならず、
+ * 100万分の1回より小さい差も本当の差なので、誤差の幅でまとめない）。
+ * 365日の実額を含む比較は、回数が整数なので compareRankKeys と同じ。
+ */
+export const compareEvaluations = (a: Evaluation, b: Evaluation): number => {
+  if (!a.exactRank || !b.exactRank) {
+    return compareRankKeys(rankKeyOf(a), rankKeyOf(b));
+  }
+  const costDiff = Math.round(a.annualCost) - Math.round(b.annualCost);
+  if (costDiff !== 0) return costDiff;
+  const buysDiff = compare(a.exactRank.buys, b.exactRank.buys);
+  if (buysDiff !== 0) return buysDiff;
+  const boughtDiff = compare(b.exactRank.boughtUnits, a.exactRank.boughtUnits);
+  if (boughtDiff !== 0) return boughtDiff;
+  return a.order - b.order;
+};
 
 const primeCostOf = (group: StrategyGroup, ctx: PlanContext): number =>
   ctx.prime.required && group.kind !== "primeBundle"
@@ -242,20 +263,48 @@ const makeEvaluation = (
     wasteGbPerYear: metrics.wasteGb,
     unitPrice: isRepeat ? group.topping.price : (usedFill?.price ?? null),
     order: group.index * 1000 + fillIndex,
+    ...(metrics.exact ? { exactRank: metrics.exact } : {}),
   };
+};
+
+/**
+ * 補充の本数の下限（整数）。不足量 ÷ 補充1本で使える最大量（容量と「日量×有効日数」の小さい方）を
+ * 切り上げる。シミュレーションと同じ厳密な値で数えるので、実際の本数を超えない。
+ */
+const fillBuysAtLeast = (
+  shortage: Exact,
+  fill: RollingTopping,
+  rate: Exact,
+): number => {
+  if (compare(shortage, 0) <= 0) return 0;
+  const limit = mul(rate, fill.period.days);
+  const capacity = isUnlimited(fill) ? limit : units(fill.capacityGb, 3000);
+  const perBuy = compare(capacity, limit) < 0 ? capacity : limit;
+  const buys = quotient(shortage, perBuy);
+  return compare(mul(buys, perBuy), shortage) < 0 ? buys + 1 : buys;
 };
 
 const pickBetter = (current: Evaluation | null, next: Evaluation) =>
   !current || compareEvaluations(next, current) < 0 ? next : current;
 
-/** シミュレーションの合計を、years 年（365日単位）あたりに直す。 */
-const metricsOfSim = (sim: SimResult, years: number): SteadyMetrics => ({
-  cost: sim.cost / years,
-  buys: sim.buys / years,
-  fillBuys: sim.fillBuys / years,
-  boughtGb: sim.boughtGb / years,
-  wasteGb: sim.wasteGb / years,
-});
+/**
+ * シミュレーションの合計を、365日あたりに直す。days は回した日数。
+ * 先に365を掛けてから割る（金額は整数なので、ちょうど 0.5 円になる年額を誤差で切り捨てない）。
+ */
+const metricsOfSim = (
+  sim: SimResult,
+  days: number = DAYS_PER_YEAR,
+): SteadyMetrics => {
+  const perYear = (total: number) =>
+    days === DAYS_PER_YEAR ? total : (total * DAYS_PER_YEAR) / days;
+  return {
+    cost: perYear(sim.cost),
+    buys: perYear(sim.buys),
+    fillBuys: perYear(sim.fillBuys),
+    boughtGb: perYear(sim.boughtGb),
+    wasteGb: perYear(sim.wasteGb),
+  };
+};
 
 /** 年1回のベースを [0, days) に並べる（365日ごと）。 */
 const annualScheduleWithin = (
@@ -296,7 +345,7 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
           group,
           null,
           0,
-          repeatSteady(group.topping, dailyGb),
+          repeatSteady(group.topping, dailyGb, avgMonthly),
           ctx,
         );
         results.push(evaluation);
@@ -334,18 +383,24 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
         const scheduled = deliveries.map((d) =>
           scheduledOf(group.sub, d.day, d.expiryDay),
         );
-        const baseCostPerYear = (group.sub.price * deliveries.length) / years;
-        const shortageGb = Math.max(
-          0,
-          dailyGb * endDay - group.sub.capacityGb * deliveries.length,
-        );
+        const baseCost = group.sub.price * deliveries.length;
+        // 配信だけでは足りない量（1 GB を 3000 単位とする厳密な値）。使用量はシミュレーションと同じ。
+        const rate =
+          avgMonthly > 0 ? div(units(avgMonthly, 3000), DAYS_PER_MONTH) : 0;
+        const shortage: Exact = isUnlimited(group.sub)
+          ? 0
+          : sub(
+              mul(rate, endDay),
+              mul(units(group.sub.capacityGb, 3000), deliveries.length),
+            );
         const primeCost = primeCostOf(group, ctx);
         let groupBest: Evaluation | null = null;
         for (let i = 0; i < group.fills.length; i++) {
           const fill = group.fills[i] as RollingTopping;
+          // 代金の合計の下限（整数）を、実際の評価額と同じ式で年あたりに直す。割り算・足し算・
+          // 丸めは大小を保つので、下限の丸めは実際の評価額の丸めを超えない。
           const lowerBound =
-            baseCostPerYear +
-            (fillBuysLowerBound(shortageGb, fill, dailyGb) * fill.price) /
+            (baseCost + fillBuysAtLeast(shortage, fill, rate) * fill.price) /
               years +
             primeCost;
           // 下限でも負けると分かっている補充は計算しない。
@@ -355,9 +410,25 @@ export const createSteadyEvaluator = (ctx: PlanContext) => {
           }
           profile ??= evenProfile(dailyGb, endDay, avgMonthly);
           const sim = simulate(profile, { scheduled, fill });
+          // 回数は整数、購入量は容量×回数なので、365日あたりの値を有理数で持てる。
+          const boughtUnits = add(
+            isUnlimited(group.sub)
+              ? 0
+              : mul(deliveries.length, units(group.sub.capacityGb, 3000)),
+            isUnlimited(fill)
+              ? 0
+              : mul(sim.fillBuys, units(fill.capacityGb, 3000)),
+          );
+          const metrics: SteadyMetrics = {
+            ...metricsOfSim(sim, endDay),
+            exact: {
+              buys: div(mul(sim.buys, DAYS_PER_YEAR), endDay),
+              boughtUnits: div(mul(boughtUnits, DAYS_PER_YEAR), endDay),
+            },
+          };
           groupBest = pickBetter(
             groupBest,
-            makeEvaluation(group, fill, i, metricsOfSim(sim, years), ctx),
+            makeEvaluation(group, fill, i, metrics, ctx),
           );
           // 補充が起きなければ、どの補充トッピングでも結果は同じ。
           if (sim.fillBuys === 0) break;
@@ -416,7 +487,7 @@ const literalEvaluationOf = (
   const sim = simulate(profile, policy);
   if (sim.shortageGb > 0) return null;
   return {
-    ...makeEvaluation(group, fill, fillIndex, metricsOfSim(sim, 1), ctx),
+    ...makeEvaluation(group, fill, fillIndex, metricsOfSim(sim), ctx),
     policy,
     sim,
   };

@@ -3,26 +3,28 @@
  */
 
 import {
+  DAYS_PER_MONTH,
   DAYS_PER_YEAR,
   SUBSCRIPTION_DELIVERIES_PER_YEAR,
-  SWITCH_BISECT_ITERATIONS,
 } from "../consts/model";
 import { subscriptionDeliveriesForCount } from "./calendar";
 import { dailyOf } from "./conversions";
+import { div, mul, sub, units, valueOfExact } from "./exact";
 import type { SteadyEvaluator } from "./strategies";
 import { isUnlimited } from "./strategies";
 import type { Evaluation } from "./types";
 import type { GridPoint } from "./winnerGrid";
 
 export type SwitchPoint = {
-  /** この月平均までは今の買い方の系統のまま。 */
+  /** この月平均（0.01GB 刻み）までは今の買い方の系統のまま。 */
   limitGb: number;
   next: Evaluation;
 };
 
 /**
  * 0.05GB 刻みの一覧を今の月平均から上（下）へたどり、買い方の系統（familyKey）が
- * 変わる最初の点を探す。見つけた刻みの間は評価器の二分探索で詰める。
+ * 変わる最初の点を探す。見つけた刻みの間は、入力と同じ 0.01GB 刻みの点を評価器で調べ、
+ * 今の系統のままでいる最後の点を返す（表示する値ちょうどを入力しても、同じ系統が最適になる）。
  * 入力範囲の端まで変わらなければ null。
  */
 const scanSwitch = (
@@ -40,20 +42,29 @@ const scanSwitch = (
       same = point.avg;
       continue;
     }
-    let lo = same;
-    let hi = point.avg;
+    // same と point の間にある 0.01GB 刻みの点（0.01GB 単位の整数）。両端は含めない。
+    const first =
+      direction === 1
+        ? Math.floor(same * 100 + 1e-9) + 1
+        : Math.ceil(same * 100 - 1e-9) - 1;
+    let count = (point.hundredths - first) * direction;
+    let limitGb = same;
     let next = point.winner;
-    for (let i = 0; i < SWITCH_BISECT_ITERATIONS; i++) {
-      const mid = (lo + hi) / 2;
-      const midWinner = evaluate(mid, { winnerOnly: true })[0];
+    // 今の系統が続く点の数を二分探索で求める（間で系統が変わるのは1回として扱う）。
+    let kept = 0;
+    while (kept < count) {
+      const mid = kept + Math.floor((count - kept) / 2);
+      const midAvg = (first + mid * direction) / 100;
+      const midWinner = evaluate(midAvg, { winnerOnly: true })[0];
       if (midWinner && midWinner.familyKey !== familyKey) {
-        hi = mid;
+        count = mid;
         next = midWinner;
       } else {
-        lo = mid;
+        kept = mid + 1;
+        limitGb = midAvg;
       }
     }
-    return { limitGb: lo, next };
+    return { limitGb, next };
   }
   return null;
 };
@@ -132,6 +143,18 @@ export const longestDeliveryDaysOf = (horizonStart: string): number => {
   );
 };
 
+/**
+ * 容量 − days 日間の使用量（GB）。月平均の十進表記から有理数で求めるので、
+ * ちょうど使い切る場合は 0 になる（浮動小数の誤差で「容量を超える」側に倒れない）。
+ */
+const slackGbOf = (capacityGb: number, avg: number, days: number): number =>
+  valueOfExact(
+    sub(
+      units(capacityGb, 3000),
+      mul(div(units(avg, 3000), DAYS_PER_MONTH), days),
+    ),
+  ) / 3000;
+
 export const capacitySlackOf = (
   winner: Evaluation,
   avg: number,
@@ -149,7 +172,7 @@ export const capacitySlackOf = (
       capacityGb: base.capacityGb,
       longestDays,
       longestUsageGb,
-      slackGb: base.capacityGb - longestUsageGb,
+      slackGb: slackGbOf(base.capacityGb, avg, longestDays),
     };
   }
   if (base) {
@@ -157,7 +180,7 @@ export const capacitySlackOf = (
       kind: "annual",
       capacityGb: base.capacityGb,
       usageGb: annualGb,
-      slackGb: base.capacityGb - annualGb,
+      slackGb: slackGbOf(base.capacityGb, avg, DAYS_PER_YEAR),
       repeat: false,
     };
   }
@@ -168,7 +191,7 @@ export const capacitySlackOf = (
       kind: "annual",
       capacityGb: topping.capacityGb,
       usageGb: annualGb,
-      slackGb: topping.capacityGb - annualGb,
+      slackGb: slackGbOf(topping.capacityGb, avg, DAYS_PER_YEAR),
       repeat: true,
     };
   }

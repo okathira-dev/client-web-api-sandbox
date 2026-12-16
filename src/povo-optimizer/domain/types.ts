@@ -1,3 +1,5 @@
+import type { Exact } from "./exact";
+
 /**
  * トッピングの期間の数え方は2通りある。
  *
@@ -97,4 +99,9 @@ export type Evaluation = {
   unitPrice: number | null;
   /** 生成順。最後のタイブレークに使う。 */
   order: number;
+  /**
+   * 定常値の順位を厳密に比べるための年間の購入回数と購入量（1/3000 GB 単位、使い放題を除く）。
+   * 365日の実額は持たない。
+   */
+  exactRank?: { buys: Exact; boughtUnits: Exact };
 };
