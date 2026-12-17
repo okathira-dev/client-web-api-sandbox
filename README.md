@@ -75,35 +75,8 @@ Microsoft Edge の「モバイルからアップロード」でスマートフ�
 
 月平均のデータ使用量から、povo2.0 のトッピングの最も安い買い方を計算するページ（プライムの要否、期間限定などの追加トッピング、突発利用に対応）
 
-## 開発サポートファイル
+## AIエージェント向けの指示
 
-### [./Scratchpad.md](./Scratchpad.md)
-
-タスクの計画と進捗状況を追跡するためのスクラッチパッド
-
-### Serena memories（.serena/memories/*.md）
-
-プロジェクト内で学んだ教訓や再利用可能な知識は Serena のメモリとして管理します。
-
-### [FSL Agent Skills](./.agents/README.md)
-
-[FSL](https://github.com/ymm-oss/fsl) v3.1.0 の公式Agent Skill bundleは、[`skills/`](./skills/)を無改変の正本として配置しています。Cursorは`.cursor/skills/`、Codexは`.agents/skills/`の薄い発見用アダプターから同じ正本を参照します。
-形式仕様を作成・検証するときは、目的に合うFSL SkillをCodexでは `$fsl`、Cursorでは `/fsl` などで明示的に呼び出せます。
-
-検証CLIは別途インストールした `fslc` を使用します。
-
-```powershell
-fslc --version
-fslc check path/to/spec.fsl
-fslc verify path/to/spec.fsl --depth 8
-```
-
-## ルールファイル
-
-.cursor/rulesディレクトリには以下のルールファイルがあります。ここではすべてのプロジェクトに関するもののみを記載しています。
-
-- **global.mdc**: リポジトリ全体に適用されるルール（Scratchpadの使用方法など）
-- **repository.mdc**: リポジトリ構造とプロジェクト概要
-- **coding-rules.mdc**: コーディングルールとディレクトリ構造
-- **biome.mdc**: Biomeによるlint、format、import整理に関するルール
-- **verification.mdc**: 変更内容に応じた検証と完了条件
+- [AGENTS.md](./AGENTS.md): Claude Code と Codex が共通で読む指示です。特定のアプリだけの指示は、そのアプリのフォルダーの `AGENTS.md` に置きます。
+- コミット時に、手元の絶対パスが含まれていないかを [scripts/check-local-paths.mjs](./scripts/check-local-paths.mjs) が検査します。
+- [FSL](https://gitlab.com/fsl-lang/fsl) の Agent Skill と `fslc` はリポジトリに含めません。公式の手順で各自のユーザー環境に入れてください。
