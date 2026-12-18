@@ -1,1 +1,2 @@
 npx --no -- commitlint --edit "$1"
+node scripts/check-local-paths.mjs "$1"

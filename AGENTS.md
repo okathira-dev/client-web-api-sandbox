@@ -1,30 +1,27 @@
-# Codex project instructions
+# AGENTS.md
 
-このファイルは Codex 用の索引です。プロジェクトのルール本文は `.cursor/rules/*.mdc` を正本とし、ここには複製しません。
+Web API を試す小さなアプリの集まりです。各アプリは `src/<アプリ名>/` にあり、概要はルートと各アプリの `README.md` にあります。`main` ブランチは GitHub Pages に公開されます。
 
-## ルール索引
+## コードの決まり
 
-Codex はタスクの対象を確認し、作業・レビューを始める前に該当するルールを読んで適用してください。
+- 機能は `features/<機能名>/` にまとめ、子コンポーネントや、その機能だけで使う状態・定数・フックも同じフォルダーに置きます。
+- 機能フォルダーの入口は、同名のコンポーネント `<機能名>.tsx` と、それだけを再エクスポートする `index.ts` です。
+- アプリ全体で共有するものは、アプリ直下の `atoms/`、`components/`、`consts/`、`domain/`、`utils/` に置きます。
+- import は、できるだけ名前付き import にします。
+- 状態管理（jotai）:
+  - atom そのものは export せず、読み取り用（`useAtomValue`）と書き込み用（`useSetAtom`）のフックを別々に export します。
+  - jotai を import するのは状態管理のファイルだけです。`.tsx` からの import は Biome が止めます。
 
-- 常時: `.cursor/rules/global.mdc`
-- リポジトリの構成・概要を扱う場合: `.cursor/rules/repository.mdc`
-- コードの実装・変更・レビューを行う場合: `.cursor/rules/coding-rules.mdc`
-- Biomeの設定、lint、format、import整理を扱う場合: `.cursor/rules/biome.mdc`
-- コード・設定・依存関係・AIエージェント設定を変更または検証する場合: `.cursor/rules/verification.mdc`
-- `src/button-accordion-with-keyboard/**` を扱う場合: `.cursor/rules/button-accordion-with-keyboard.mdc`
-- `src/button-accordion-with-keyboard/features/LeftHandAccordion/**` を扱う場合: `.cursor/rules/stradella-bass-system.mdc`
+## 確認
 
-複数条件に一致する場合はすべて読み、対象範囲が狭いルールを優先してください。`.mdc` の frontmatter は Cursor 用メタデータとして解釈し、本文を指示として扱ってください。
+- コマンドの定義は `package.json` の `scripts` にあります。変更に関係するものを選んで実行します。
+  - JS・TS・JSON・CSS・HTML を変えたとき: `npm run check`
+  - ロジックやテスト対象を変えたとき: `npm run test:ci`
+  - 型や依存関係、ビルド設定に関わるとき: `npm run build`
+  - 見た目や操作が変わるとき: `npm run dev` で開き、ブラウザーで実際に操作します。
+- Biome の自動修正（`--write`）は、自分が変更したファイルだけに使います。
+- 実行できなかった確認があれば、理由と確認できていない範囲を報告します。
 
-## Skill索引
+## 公開してよい情報
 
-- FSL Skills: `.agents/README.md`
-  - 公式Skill正本: `skills/`
-  - Cursor発見用アダプター: `.cursor/skills/`
-  - Codex発見用アダプター: `.agents/skills/`
-
-## Codex 固有の指示
-
-- セッション開始時に Serena MCP が利用可能なら、最初に現在のリポジトリを Serena プロジェクトとして activate し、Serena の initial instructions を読んでください。
-- Codex は Cursor の `globs` を自動適用しないため、上記の索引に基づいて対象ルールを明示的に選択してください。
-- ルールの内容と現在のコードや設定が食い違う場合は、実際のコード・設定を優先し、食い違いをユーザーへ報告してください。
+このリポジトリは公開されています。手元の絶対パス（ドライブ文字付きのパスやユーザーフォルダー）、ユーザー名、手元のフォルダー構成を、ファイル・コミットメッセージ・PR の本文に書かないでください。パスはリポジトリからの相対パスで書きます。コミット時は `scripts/check-local-paths.mjs` が検査します。
