@@ -47,7 +47,7 @@
     "i18next": "^26.7.2",
     "i18next-browser-languagedetector": "^8.3.0",
     "jotai": "^3.1.0",
-    "mediabunny": "^1.66.7",
+    "mediabunny": "^1.66.8",
     "papaparse": "^5.7.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
