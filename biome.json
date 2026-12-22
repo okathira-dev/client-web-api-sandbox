@@ -82,9 +82,14 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "jotai": "jotai は状態管理のファイル（.ts）でだけ import します。コンポーネントでは、状態管理のファイルが export するフックを使ってください。",
-                  "jotai/utils": "jotai は状態管理のファイル（.ts）でだけ import します。コンポーネントでは、状態管理のファイルが export するフックを使ってください。"
-                }
+                  "jotai": "jotai は状態管理のファイル（.ts）でだけ import します。コンポーネントでは、状態管理のファイルが export するフックを使ってください。"
+                },
+                "patterns": [
+                  {
+                    "group": ["jotai/**"],
+                    "message": "jotai は状態管理のファイル（.ts）でだけ import します。コンポーネントでは、状態管理のファイルが export するフックを使ってください。"
+                  }
+                ]
               }
             }
           }
