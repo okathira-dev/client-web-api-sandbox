@@ -41,7 +41,7 @@
     "@mui/material": "^9.4.0",
     "@mui/x-tree-view": "^9.19.0",
     "@okathira/ghostpdl-wasm": "^1.1.0",
-    "@tanstack/react-virtual": "^3.15.3",
+    "@tanstack/react-virtual": "^3.15.4",
     "@xmldom/xmldom": "^0.9.12",
     "fast-xml-parser": "^5.12.1",
     "i18next": "^26.7.2",
