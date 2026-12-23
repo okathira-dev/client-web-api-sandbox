@@ -29,8 +29,8 @@ dist-ssr
 .env*
 !.env.example
 
-# Serena cache
-.serena/cache/
+# 以前使っていた Serena のローカルキャッシュ
+.serena/
 
 # Claude Code のローカル作業領域（worktreesはリポジトリ自身を含むため必ず除外する）
 .claude/

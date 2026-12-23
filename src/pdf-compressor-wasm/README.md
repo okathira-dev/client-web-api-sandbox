@@ -45,7 +45,7 @@
 
 - **React + TypeScript**: UIフレームワーク
 - **Material-UI (MUI)**: UIコンポーネントライブラリ
-- **Ghostscript WASM**: PDF圧縮エンジン
+- **[@okathira/ghostpdl-wasm](https://www.npmjs.com/package/@okathira/ghostpdl-wasm)**: WebAssembly にした Ghostscript（PDF圧縮エンジン）。ライセンスは AGPL-3.0-or-later
 - **Web Worker**: UIスレッドをブロックせずにWASMを実行
 - **Vite**: ビルドツール
 
@@ -67,11 +67,20 @@
 
 - [ps-wasm (Ghostscript WASM ラッパー)](https://github.com/ochachacha/ps-wasm)
 - [Playing around with Webassembly: Ghostscript](https://meyer-laurent.com/playing-around-webassembly-and-ghostscript)
+- [py-pdf/sample-files](https://github.com/py-pdf/sample-files)（動作確認に使えるサンプルPDF）
 
 ## 注意事項
 
 - **大きいPDFファイル**: 大きいPDFファイル（数十MB以上）を処理する場合、ブラウザのメモリやCPUに負荷がかかる可能性があります
 - **ブラウザ互換性**: 主にChromium系ブラウザでテストされています。Firefox、Safariでも動作しますが、パフォーマンスが異なる場合があります
+- **オフライン**: オフライン利用（PWA）には対応していません
+
+## 対応していないもの
+
+- PDF 以外の入力（PostScript、EPS）
+- 複数ファイルのまとめての圧縮
+- パスワード付き（暗号化された）PDF
+- 圧縮後のサイズの事前予測
 
 ## トラブルシューティング
 
@@ -98,7 +107,6 @@
   /workers - Web Workerファイル
     gsRunner.ts - Workerとのインターフェース
     gsWorker.ts - Ghostscript WASM実行
-  /build - ビルドスクリプト（WASMファイル生成用）
   App.tsx - メインアプリケーションコンポーネント
   main.tsx - エントリポイント
   index.html - HTMLエントリポイント

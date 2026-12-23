@@ -25,7 +25,7 @@
 
 ## 対応TEGコード
 
-以下の13種類のTEGコードに対応しています（XSDファイルが存在するすべてのTEGコード）：
+以下の13種類のTEGコードに対応しています（XSDファイルが存在するすべてのTEGコード）。実際のデータで表示を確かめたのは TEG800 と TEG840 だけで、ほかは XSD からの表示です。
 
 ### 給与所得の源泉徴収票
 
@@ -51,12 +51,12 @@
 
 ## 技術スタック
 
-- React 18.2.0
-- TypeScript 5.7.3
-- MUI 6.4.5
-- fast-xml-parser（XMLパース）
+バージョンはルートの `package.json` を参照してください。
+
+- React、TypeScript、MUI
+- fast-xml-parser（読み込んだXMLのパース）
+- react-xml-viewer（「XML閲覧」タブのツリー表示）
 - [@xmldom/xmldom](https://www.npmjs.com/package/@xmldom/xmldom)（XSD・Property の XML パース。[xmldom 公式 README](https://github.com/xmldom/xmldom#readme) では **0.7.0 以降は `xmldom` ではなく `@xmldom/xmldom` として npm 公開**すると明記されており、旧名での公開は続けられない旨が [issue #271](https://github.com/xmldom/xmldom/issues/271) にあります）
-- xpath（XPathクエリ）
 
 ## データソース
 
@@ -64,7 +64,7 @@
 
 ## サンプルデータ
 
-`sample`フォルダには、[マイナポータル連携APIについて](https://www.nta.go.jp/taxes/tetsuzuki/mynumberinfo/mnp_question/kaikei_question/api/about.htm)で公開されている社会保険料控除証明書データ（TEG840）のサンプルデータが含まれています：
+`sample`フォルダには、[マイナポータル連携APIについて](https://www.nta.go.jp/taxes/tetsuzuki/mynumberinfo/mnp_question/kaikei_question/api/about.htm)で公開されている国民年金保険料等控除証明書データ（TEG840）のサンプルデータが含まれています：
 
 - サンプルデータ①*TEG840*パターン１（前納&一括）.xml
 - サンプルデータ②*TEG840*パターン２（前納&分割(R4データ)）.xml
@@ -77,6 +77,33 @@
 ## 仕様書
 
 `kojoall/03CSV変換モジュールインターフェイス仕様書【電子的控除証明書等】`フォルダには、CSV変換モジュールインターフェイス仕様書が含まれています。このフォルダ内の`property`サブフォルダには、各TEGコードのテンプレートファイル（`*_tpl.xml`）とバリデーションファイル（`*_vld.xml`）が格納されています。
+
+簡易帳票では、実行時に `*_tpl.xml` を読み込み、区分コードを区分名に変換しています（`specs/parsers/propertyParser.ts`）。ファイルがあるのは TEG800、TEG810、TEG822、TEG830、TEG840、TEG850 の6種類で、版は 1.1、1.0 の順に探します。
+
+## XMLデータの構造（仕様書の要点）
+
+e-Tax の「源泉徴収票等オンライン化に関する仕様書」（[仕様書一覧](https://www.e-tax.nta.go.jp/shiyo/shiyo-kojo3.htm)から入手。リポジトリには含めていません）のうち、XMLを読むときに必要な点をまとめます。
+
+- 構成：XML宣言、`xml-stylesheet`、ルート要素（様式ID。例：`TEG840`）、その中に内容部分と `dsig:Signature` が続きます。
+- スタイルシート：国税庁が `https://xml.e-tax.nta.go.jp/xsl/1.0/` に置いています。ファイル名は様式IDごとに異なります（例：TEG104 は `CMTEG104-001.xsl`）。
+- ルート要素の属性：
+  - `VR`：XML構造設計書の様式のバージョン（初期値 `1.0`）
+  - `id`：帳票を一意に特定するID
+  - `page`：様式IDごとに1から付ける番号
+  - `sakuseiDay`：作成日（`CCYY-MM-DD`）
+  - `sakuseiNM`：作成者
+  - `softNM`：作成ソフト名
+- 署名：Enveloped 署名で、ルート要素を署名範囲にします。`Reference` の `URI` は `#<id属性の値>` です。1つのデータに付けられる署名は1つです。
+- 名前空間：
+  - 既定：`http://xml.e-tax.nta.go.jp/XSD/kyotsu`
+  - `gen:`：`http://xml.e-tax.nta.go.jp/XSD/general`
+  - `dsig:`：`http://www.w3.org/2000/09/xmldsig#`
+- 要素名：帳票の項目は、原則として英大文字3文字と数字5桁の8文字のコードです。給与所得の源泉徴収票は `Z`、控除証明書と寄附金関連は `W` で始まります（例：`ZFA00000`、`WOA00000`）。様式の要素（`TEG840`、`TEG830-1` など）、区分の `kubun_CD` と `kubun_NM`、共通ボキャブラリの要素は、この形ではありません。
+
+## 実装上の制約
+
+- XSD には、書式（ゼロサプレスやカンマ区切り）と、項目のグループ名の情報がありません。そのため簡易帳票では書式を再現せず、グループ名の代わりに親要素の日本語名を使っています。
+- 読み込んだXMLが XSD に合っているかの検証はしていません。
 
 ## 参考資料
 
@@ -96,6 +123,6 @@
 
 4. **内容の保証**: 本ツール上で表示される内容について一切の保証をいたしません。表示される情報の正確性、完全性、有用性について、いかなる責任も負いません。
 
-5. **区分値の表示**: 特例事由申出表示など、元データで値が用意されていない区分項目については、XSDスキーマに定義された区分コードがそのまま数値で表示される場合があります。区分名への変換は、XSDスキーマに区分名の定義がある場合のみ行われます。
+5. **区分値の表示**: 特例事由申出表示など、元データで値が用意されていない区分項目については、区分コードがそのまま数値で表示される場合があります。区分名への変換は、XSDスキーマか `property` の `*_tpl.xml` に区分名の定義がある場合のみ行われます。
 
 6. **使用目的**: 本ツールは参考・確認目的でのみ使用してください。

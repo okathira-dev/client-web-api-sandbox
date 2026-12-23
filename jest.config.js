@@ -1,6 +1,6 @@
 /** @type {import('ts-jest').JestConfigWithTsJest} **/
 export default {
-  roots: ["<rootDir>/src"],
+  roots: ["<rootDir>/src", "<rootDir>/scripts"],
   testEnvironment: "node",
   // parser実装をfetch統一にしたため、Jestではfile://のみsetupで補完する。
   setupFiles: ["<rootDir>/jest.setup.ts"],
