@@ -43,7 +43,7 @@
     "@okathira/ghostpdl-wasm": "^1.1.0",
     "@tanstack/react-virtual": "^3.15.4",
     "@xmldom/xmldom": "^0.9.12",
-    "fast-xml-parser": "^5.12.1",
+    "fast-xml-parser": "^5.12.2",
     "i18next": "^26.7.2",
     "i18next-browser-languagedetector": "^8.3.0",
     "jotai": "^3.1.0",
