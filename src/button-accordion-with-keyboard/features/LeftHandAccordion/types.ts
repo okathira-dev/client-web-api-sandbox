@@ -20,13 +20,7 @@ export type StradellaReedStates = {
 
 // レジスタースイッチのプリセット名
 export type StradellaRegisterName =
-  | "soprano"
-  | "alto"
-  | "tenor"
-  | "softTenor"
-  | "master"
-  | "softBass"
-  | "bass";
+  "soprano" | "alto" | "tenor" | "softTenor" | "master" | "softBass" | "bass";
 
 // リードのピッチ設定
 export type ReedPitches = Record<ReedName, number>;

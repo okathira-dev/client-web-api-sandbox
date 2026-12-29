@@ -12,18 +12,10 @@ import type {
  * standard, a browser implementation, or a publishing guide.
  */
 export type BitrateAuthority =
-  | "standard"
-  | "implementation"
-  | "recommendation"
-  | "comparison";
+  "standard" | "implementation" | "recommendation" | "comparison";
 
 export type BitrateFactKind =
-  | "range"
-  | "discrete"
-  | "dynamic"
-  | "unbounded"
-  | "none"
-  | "target";
+  "range" | "discrete" | "dynamic" | "unbounded" | "none" | "target";
 
 export type BitrateSourceId =
   | "h264-standard"
@@ -79,8 +71,7 @@ export type BitrateGuidance = {
 };
 
 export type QuantizerQualityDirection =
-  | "lowerIsHigherQuality"
-  | "notApplicable";
+  "lowerIsHigherQuality" | "notApplicable";
 
 export type QuantizerGuidance = {
   readonly support: readonly BitrateFact[];

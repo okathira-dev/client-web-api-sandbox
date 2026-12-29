@@ -21,9 +21,9 @@ npm run dev
 ## 依存更新の互換性と検証
 
 - TypeScriptは `ts-jest` が対応するCompiler APIの範囲に留める。DependabotのTypeScript 7以降の除外は、対応確認後に解除する。
-- Jestは `src` のテストだけを収集する。リポジトリ内の別作業用チェックアウトを重複実行しない。
+- Jestは `src` と `scripts` のテストだけを収集する。リポジトリ内の別作業用チェックアウトを重複実行しない。
 - MarkuplintのJSX設定では、Reactの `onXxx` コールバックをHTMLの文字列イベント属性と区別する。HTMLファイルにはこの例外を適用しない。
-- `npm audit` は実行時依存と開発用依存を分けて確認する。Markuplint 5のAstroパーサー経由の `braces` には、2026-10-04時点で[未修正のDoS問題](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm)がある。このプロジェクトではAstroパーサーを使用せず、チェック対象のglobも固定している。上流の修正後にロックファイルを更新して再監査する。
+- `npm audit --omit=dev` で実行時依存を、`npm audit` で開発用を含む全依存を確認する。推移依存の指摘は `npm explain <パッケージ名>` で経路を調べ、`npm audit fix --dry-run` で更新対象を確認する。
 
 ## プロジェクトフォルダ
 

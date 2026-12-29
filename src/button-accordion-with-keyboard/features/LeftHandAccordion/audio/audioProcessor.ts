@@ -14,13 +14,13 @@ const reedSynths: Synths = {
 
 // リードごとのシンセサイザーとその制御フックを作成する関数
 export const createReedHooks = (reedName: ReedName) => {
-  const useSetReedPitch = () => {
+  const createPitchSetter = () => {
     return (pitch: number) => {
       reedSynths[reedName].set({ detune: pitch });
     };
   };
 
-  const usePlayReed = () => {
+  const createPlayer = () => {
     const playReed = (frequency: number) => {
       reedSynths[reedName].triggerAttack(frequency);
     };
@@ -33,8 +33,8 @@ export const createReedHooks = (reedName: ReedName) => {
   };
 
   return {
-    useSetReedPitch,
-    usePlayReed,
+    useSetReedPitch: createPitchSetter,
+    usePlayReed: createPlayer,
   };
 };
 

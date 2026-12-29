@@ -25,10 +25,10 @@ updates:
     ignore:
       # ts-jestのCompiler API対応範囲に合わせる。対応後に解除する。
       - dependency-name: "typescript"
-        versions: [">=7"]
+        versions: [ ">=7" ]
       # 開発環境・CIのNode LTSと型のメジャーを揃える。
       - dependency-name: "@types/node"
-        versions: [">=25"]
+        versions: [ ">=25" ]
     cooldown:
       default-days: 3
       include:

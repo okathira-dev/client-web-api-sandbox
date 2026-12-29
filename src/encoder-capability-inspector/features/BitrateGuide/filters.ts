@@ -17,12 +17,7 @@ export const EMPTY_BITRATE_GUIDE_FILTERS: BitrateGuideFilters = {
 };
 
 export type BitrateGuideSortField =
-  | "family"
-  | "codec"
-  | "profile"
-  | "support"
-  | "recommendation"
-  | "quantizer";
+  "family" | "codec" | "profile" | "support" | "recommendation" | "quantizer";
 
 export type BitrateGuideSortDirection = "asc" | "desc";
 

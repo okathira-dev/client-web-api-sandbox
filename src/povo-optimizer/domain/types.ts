@@ -48,10 +48,7 @@ export type PlanContext = {
 };
 
 export type StrategyKind =
-  | "repeat"
-  | "annualBase"
-  | "primeBundle"
-  | "subscription";
+  "repeat" | "annualBase" | "primeBundle" | "subscription";
 
 export type PrimeCoverage = "none" | "standalone" | "bundle";
 
