@@ -14,7 +14,7 @@ import { SocialIcons } from "../shared/components/SocialIcons";
 function MyComponent() {
   return (
     <div>
-      <SocialIcons githubURL="https://github.com/okathira-dev/client-web-api-sandbox/tree/main/src/your-project" />
+      <SocialIcons githubURL="https://github.com/okathira/client-web-api-sandbox/tree/main/src/your-project" />
       {/* その他のコンテンツ */}
     </div>
   );

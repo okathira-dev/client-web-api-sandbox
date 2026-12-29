@@ -180,7 +180,7 @@ export const BITRATE_SOURCES: Record<BitrateSourceId, BitrateSource> = {
   "project-comparison": {
     id: "project-comparison",
     title: "Inspector comparison baseline",
-    url: "https://github.com/okathira-dev/client-web-api-sandbox/tree/main/src/encoder-capability-inspector",
+    url: "https://github.com/okathira/client-web-api-sandbox/tree/main/src/encoder-capability-inspector",
   },
 };
 

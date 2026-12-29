@@ -15,7 +15,7 @@ export function App() {
         py: 4,
       }}
     >
-      <SocialIcons githubURL="https://github.com/okathira-dev/client-web-api-sandbox/tree/main/src/kojo-xml-viewer" />
+      <SocialIcons githubURL="https://github.com/okathira/client-web-api-sandbox/tree/main/src/kojo-xml-viewer" />
       <Typography
         variant="h1"
         sx={{
@@ -63,7 +63,7 @@ export function App() {
               <strong>ソースコードの公開:</strong>{" "}
               本ツールのソースコードは公開されており、誰でも閲覧可能です。{" "}
               <Link
-                href="https://github.com/okathira-dev/client-web-api-sandbox/tree/main/src/kojo-xml-viewer"
+                href="https://github.com/okathira/client-web-api-sandbox/tree/main/src/kojo-xml-viewer"
                 target="_blank"
                 rel="noopener noreferrer"
               >

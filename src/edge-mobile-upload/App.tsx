@@ -83,7 +83,7 @@ export function App() {
         py: 4,
       }}
     >
-      <SocialIcons githubURL="https://github.com/okathira-dev/client-web-api-sandbox/tree/main/src/edge-mobile-upload" />
+      <SocialIcons githubURL="https://github.com/okathira/client-web-api-sandbox/tree/main/src/edge-mobile-upload" />
       <Typography
         variant="h1"
         sx={{

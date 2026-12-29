@@ -18,7 +18,7 @@ import { SustainedTest } from "./features/SustainedTest";
 import { SyntheticPreview } from "./features/SyntheticPreview";
 
 const GITHUB_URL =
-  "https://github.com/okathira-dev/client-web-api-sandbox/tree/main/src/encoder-capability-inspector";
+  "https://github.com/okathira/client-web-api-sandbox/tree/main/src/encoder-capability-inspector";
 
 export const App = () => {
   const { t, i18n } = useTranslation();

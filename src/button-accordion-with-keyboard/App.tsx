@@ -37,7 +37,7 @@ export function App() {
           position: "relative",
         }}
       >
-        <SocialIcons githubURL="https://github.com/okathira-dev/client-web-api-sandbox/tree/main/src/button-accordion-with-keyboard" />
+        <SocialIcons githubURL="https://github.com/okathira/client-web-api-sandbox/tree/main/src/button-accordion-with-keyboard" />
         <Container
           sx={{
             display: "flex",

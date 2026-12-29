@@ -54,7 +54,7 @@ export function App() {
         position: "relative",
       }}
     >
-      <SocialIcons githubURL="https://github.com/okathira-dev/client-web-api-sandbox/tree/main/src/lcg-predictor" />
+      <SocialIcons githubURL="https://github.com/okathira/client-web-api-sandbox/tree/main/src/lcg-predictor" />
       <Typography
         variant="h1"
         sx={{
