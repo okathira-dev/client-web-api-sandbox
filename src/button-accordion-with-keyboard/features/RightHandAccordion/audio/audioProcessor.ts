@@ -15,13 +15,13 @@ export const reeds: Synths = {
 
 // リードのフック生成
 export const createReedHooks = (reedName: ReedName) => {
-  const useSetReedPitch = () => {
+  const createPitchSetter = () => {
     return (detune: number) => {
       reeds[reedName].set({ detune });
     };
   };
 
-  const usePlayReed = () => {
+  const createPlayer = () => {
     const playReed = (frequency: number) => {
       reeds[reedName].triggerAttack(frequency);
     };
@@ -34,8 +34,8 @@ export const createReedHooks = (reedName: ReedName) => {
   };
 
   return {
-    useSetReedPitch,
-    usePlayReed,
+    useSetReedPitch: createPitchSetter,
+    usePlayReed: createPlayer,
   };
 };
 

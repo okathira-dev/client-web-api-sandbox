@@ -38,7 +38,6 @@ Note: [BigInt](https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Gl
 ### 乱数生成
 
 1. **パラメータ設定**：
-
    - 各パラメータをそれぞれの欄に入力してください。
    - プリセットを選択すると、そのパラメータが入力されます。
 
@@ -48,7 +47,6 @@ Note: [BigInt](https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Gl
 ### 乱数予測
 
 1. **既知の乱数列入力**：
-
    - LCGで生成された、連続した乱数列を入力してください。
    - 少なくとも6つの連続した乱数が必要です（すべてのパラメータが未知の場合）。
    - 増分のみが未知の場合は2つ、乗数と増分が未知の場合は3つの乱数値で予測可能です。

@@ -1,8 +1,6 @@
 /** 安全な整数はそのまま、それ以外は分母が正の既約分数。 */
 export type Exact =
-  | number
-  | { n: bigint; d: bigint }
-  | { n: number; d: number };
+  number | { n: bigint; d: bigint } | { n: number; d: number };
 
 const small = (n: number, d: number): Exact => {
   if (!d) throw new RangeError("分母が0です");
