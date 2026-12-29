@@ -211,7 +211,7 @@ export function App() {
 
   return (
     <Container maxWidth="md" sx={{ py: 4, position: "relative" }}>
-      <SocialIcons githubURL="https://github.com/okathira-dev/client-web-api-sandbox/tree/main/src/pdf-compressor-wasm" />
+      <SocialIcons githubURL="https://github.com/okathira/client-web-api-sandbox/tree/main/src/pdf-compressor-wasm" />
 
       <Typography variant="h4" gutterBottom>
         PDF Compressor (Ghostscript WASM)

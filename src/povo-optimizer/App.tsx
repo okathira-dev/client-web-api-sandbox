@@ -15,7 +15,7 @@ import { SwitchPoints } from "./features/SwitchPoints";
 import { UsageInput } from "./features/UsageInput";
 
 const GITHUB_URL =
-  "https://github.com/okathira-dev/client-web-api-sandbox/tree/main/src/povo-optimizer";
+  "https://github.com/okathira/client-web-api-sandbox/tree/main/src/povo-optimizer";
 
 export const App = () => (
   <Container

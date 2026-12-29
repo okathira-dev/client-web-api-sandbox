@@ -5,7 +5,7 @@ import { SocialIcons } from "../shared/components/SocialIcons";
 export function App() {
   return (
     <Container sx={{ position: "relative" }}>
-      <SocialIcons githubURL="https://github.com/okathira-dev/client-web-api-sandbox/tree/main/src/webcodecs-data-moshing-react" />
+      <SocialIcons githubURL="https://github.com/okathira/client-web-api-sandbox/tree/main/src/webcodecs-data-moshing-react" />
       <Typography variant="h1" sx={{ fontSize: "2rem", mt: 3, mb: 3 }}>
         WebCodecs API Data Moshing
       </Typography>
