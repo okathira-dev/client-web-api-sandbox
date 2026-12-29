@@ -6,6 +6,14 @@
 npm run dev
 ```
 
+## GitHub Pages への公開
+
+`main` への push で [Pages の公開ワークフロー](./.github/workflows/publish-pages.yml) が動く。
+Dependabot の自動マージには `GITHUB_TOKEN` を使うため、[その push では後続ワークフローが起動しない](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)。
+[自動マージ後の公開処理](./.github/workflows/dependabot-pages.yml) は PR の Node.js CI 成功後、マージ確定を最長約 2 分待つ。マージコミットが `main` の先頭で、公開中でも公開済みでもなければ、同じ公開ワークフローを `main` で起動する。
+
+待機がタイムアウトした場合は、マージ後に Actions の「Deploy static content to Pages」で `main` を選び、手動実行する。
+
 ## サプライチェーン対策
 
 - GitHub Actions の外部 `uses:` はタグではなく **コミット SHA（40 桁）** で固定する。

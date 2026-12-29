@@ -1,0 +1,80 @@
+name: Publish Pages after Dependabot auto-merge
+
+on:
+  workflow_run:
+    workflows: [ "Node.js CI" ]
+    types: [ completed ]
+    branches: [ "dependabot/**" ]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: dependabot-pages-${{ github.event.workflow_run.head_sha }}
+    steps:
+      # workflow_run は書き込み権限を持つ。PR のコードや成果物は使わない。
+      - name: Dispatch Pages for the merged main commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          # マージ後は workflow_run.pull_requests が空になることがある。
+          number=$(gh api "$repo/commits/$HEAD_SHA/pulls" | jq -r '
+            first(.[] | select(
+              .head.sha == env.HEAD_SHA and .head.repo.full_name == env.GITHUB_REPOSITORY and
+              .base.ref == "main" and .user.login == "dependabot[bot]"
+            ) | .number) // empty')
+          if [[ -z "$number" ]]; then
+            echo "No matching Dependabot PR."
+            exit 0
+          fi
+
+          # CI と自動マージの設定は並行して動く。設定前に CI が終わる場合も待つ。
+          for attempt in {0..24}; do
+            if (( attempt > 0 )); then sleep 5; fi
+            pr=$(gh api "$repo/pulls/$number")
+            if ! jq -e '.head.sha == env.HEAD_SHA and .base.ref == "main"' <<< "$pr" >/dev/null; then
+              echo "PR #$number changed since CI."
+              exit 0
+            fi
+            if jq -e '.state == "closed"' <<< "$pr" >/dev/null; then
+              break
+            fi
+          done
+
+          if jq -e '.state == "open" and .auto_merge.enabled_by.login == "github-actions[bot]"' <<< "$pr" >/dev/null; then
+            echo "::error::Timed out waiting for PR #$number to merge."
+            exit 1
+          fi
+          if ! jq -e '.merged and .merged_by.login == "github-actions[bot]"' <<< "$pr" >/dev/null; then
+            echo "PR #$number was not merged by GitHub Actions."
+            exit 0
+          fi
+
+          sha=$(jq -r '.merge_commit_sha' <<< "$pr")
+          main=$(gh api "$repo/git/ref/heads/main" --jq .object.sha)
+          if [[ "$sha" != "$main" ]]; then
+            echo "A newer commit is already on main."
+            exit 0
+          fi
+          # CI の再実行で同じコミットを二重に公開しない。失敗後の再試行は許可する。
+          runs=$(gh api "$repo/actions/workflows/publish-pages.yml/runs?branch=main&head_sha=$sha")
+          if jq -e 'any(.workflow_runs[]; .status != "completed" or .conclusion == "success")' <<< "$runs" >/dev/null; then
+            echo "Pages is already running or published for $sha."
+            exit 0
+          fi
+
+          # GITHUB_TOKEN によるマージでは push が後続ワークフローを起動しない。
+          echo "Publishing PR #$number ($sha) from main."
+          gh workflow run publish-pages.yml --repo "$GITHUB_REPOSITORY" --ref main
