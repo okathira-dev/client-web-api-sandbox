@@ -17,6 +17,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import type { TFunction } from "i18next";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -54,7 +55,7 @@ const authorityKey = {
 
 const factLabel = (
   fact: BitrateFact,
-  t: (key: string, options?: Record<string, unknown>) => string,
+  t: TFunction,
   unit: "bitrate" | "quantizer" = "bitrate",
 ): string => {
   const formatValue = (value: number) =>
